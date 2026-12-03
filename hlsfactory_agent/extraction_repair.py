@@ -8,6 +8,8 @@ Three things go wrong often enough to fix by rule rather than by hand:
 - `#include "../../include/x.h"` paths escape the flattened folder although the file was copied next to the
   includer, or was not copied at all: `repair_includes` points them at the local copy, or recovers the file
   from a clone of the repository;
+- an include names an absolute path on the author's machine (`"/tools/Xilinx/Vitis_HLS/2020.2/include/gmp.h"`):
+  `repair_includes` points it at the design's copy, the tool header, or a file recovered from the clone;
 - data files the testbench opens were not copied: `repair_data_files` recovers them from the clone.
 Everything is logged to `<design>/extraction_repair.json`."""
 
@@ -30,6 +32,7 @@ MAX_ROUNDS = 8  # a recovered header may include more missing headers
 
 RE_ADD_FILES = re.compile(r"^[ \t]*add_files[ \t]+(.*?)[ \t]*$", re.M)
 RE_INCLUDE = re.compile(r'(?m)^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"')
+RE_INCLUDE_ABSOLUTE = re.compile(r'(?m)^[ \t]*#[ \t]*include[ \t]*["<]((?:/|[A-Za-z]:[\\/])[^">\n]+)[">]')
 RE_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 RE_MAIN = re.compile(r"(?m)^[ \t]*(?:int|void)[ \t]+main[ \t]*\(")
 RE_DATA_LITERAL = re.compile(r'"([^"\n\\]*\.(?:' + "|".join(DATA_SUFFIXES) + r'))"')
@@ -138,6 +141,12 @@ class CloneIndex:
         return pick, f"ambiguous: {len(hits)} candidates, took {pick.relative_to(self.root).as_posix()}"
 
 
+def _absolute_tails(inc: str) -> list[str]:
+    """The path suffixes of an absolute include, longest first, the bare file name last."""
+    parts = [x for x in inc.replace("\\", "/").split("/") if x and not x.endswith(":")]
+    return ["/".join(parts[k:]) for k in range(len(parts))]
+
+
 def _design_files(d: Path) -> list[Path]:
     return [p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES + HEADER_SUFFIXES]
 
@@ -147,7 +156,11 @@ def repair_includes(dir_design: Path, clone: CloneIndex | None = None, include_d
     extraction placed in the design when one exists, otherwise the file is recovered from the clone and placed
     under the design at its path without the `..` segments; a plain missing include is recovered next to the
     includer. A file the design already holds under its bare name wins over the clone (the extraction placed it
-    there on purpose); tool and system headers are left to the include path."""
+    there on purpose); tool and system headers are left to the include path. An absolute path (the author's
+    machine, quoted or in angle brackets) never resolves the same way twice, so it is always rewritten: to the
+    design's own copy of that file name, else `<tail>` for the longest path tail a tool or system include
+    directory holds (SA4's `"/tools/Xilinx/Vitis_HLS/2020.2/include/gmp.h"` becomes `<gmp.h>`), else a copy
+    recovered from the clone next to the includer."""
     d = Path(dir_design).resolve()
     log: dict = {"rewritten": {}, "copied": {}, "unresolved": []}
     for _ in range(MAX_ROUNDS):
@@ -156,7 +169,29 @@ def repair_includes(dir_design: Path, clone: CloneIndex | None = None, include_d
         for p in files:
             text = _read(p)
             new = text
+            for inc in dict.fromkeys(RE_INCLUDE_ABSOLUTE.findall(RE_COMMENT.sub("", text))):
+                key = f"{p.relative_to(d).as_posix()}: {inc}"
+                tails = _absolute_tails(inc)
+                local = [q for q in files if q != p and q.name == tails[-1]]
+                tool = next((t for t in tails if any((i / t).is_file() for i in include_dirs + SYSTEM_INCLUDE_DIRS)), None)
+                found = next(((s, n) for t in tails for s, n in [clone.find(t, d.name)] if s is not None), None) if clone is not None else None
+                if local and len({q.read_bytes() for q in local}) == 1:
+                    repl = '"' + Path(os.path.relpath(local[0], p.parent)).as_posix() + '"'
+                elif tool is not None:
+                    repl = f"<{tool}>"
+                elif found is not None:
+                    shutil.copy2(found[0], p.parent / tails[-1])
+                    copied = True
+                    log["copied"][(p.parent / tails[-1]).relative_to(d).as_posix()] = found[0].relative_to(clone.root).as_posix() + (f" ({found[1]})" if found[1] else "")
+                    repl = f'"{tails[-1]}"'
+                else:
+                    log["unresolved"].append(key)
+                    continue
+                new = re.sub(r'(#[ \t]*include[ \t]*)["<]' + re.escape(inc) + '[">]', lambda m: m.group(1) + repl, new)
+                log["rewritten"][key] = repl
             for inc in dict.fromkeys(RE_INCLUDE.findall(RE_COMMENT.sub("", text))):
+                if RE_INCLUDE_ABSOLUTE.fullmatch(f'#include "{inc}"'):
+                    continue  # handled above
                 if (p.parent / inc).exists() or (d / inc).exists() or any((i / inc).exists() for i in include_dirs + SYSTEM_INCLUDE_DIRS):
                     continue  # resolves next to the includer, from the design root, or from a tool or system header
                 key = f"{p.relative_to(d).as_posix()}: {inc}"
@@ -215,6 +250,7 @@ STD_INCLUDES = (  # names Vitis's front end will not find unless the header is i
     (re.compile(r"\bu?int(?:8|16|32|64)_t\b"), re.compile(r"#\s*include\s*<(?:stdint\.h|cstdint)>"), "#include <stdint.h>"),
     (re.compile(r"\b(?:INT|UINT|LONG|ULONG|SHRT|USHRT|CHAR|UCHAR)_(?:MAX|MIN)\b"), re.compile(r"#\s*include\s*<(?:limits\.h|climits)>"), "#include <limits.h>"),
     (re.compile(r"\bstd::(?:i|o)?stringstream\b"), re.compile(r"#\s*include\s*<sstream>"), "#include <sstream>"),
+    (re.compile(r"\bstd::vector\b"), re.compile(r"#\s*include\s*<vector>"), "#include <vector>"),
 )
 
 
@@ -231,6 +267,25 @@ def repair_std_includes(dir_design: Path) -> dict[str, list[str]]:
         if add:
             p.write_text("".join(f"{inc}  // hlsfactory: extraction repair\n" for inc in add) + text, encoding="utf-8")
             out[p.relative_to(dir_design).as_posix()] = add
+    return out
+
+
+RE_GMP_INCLUDE = re.compile(r'(?m)^(?<!#ifndef __SYNTHESIS__\n)([ \t]*#[ \t]*include[ \t]*[<"]gmp\.h[>"][^\n]*)$')
+
+
+def repair_gmp_include(dir_design: Path) -> list[str]:
+    """`#include <gmp.h>` before ap_int.h is an old co-simulation workaround; Vitis 2024.1 keeps gmp.h off the
+    synthesis include path (`'gmp.h' file not found`: SA4, ViT_compute, Spector template_matching). The include is
+    fenced with `#ifndef __SYNTHESIS__`, so the C build is unchanged. Returns the files edited."""
+    out: list[str] = []
+    for p in sorted(Path(dir_design).rglob("*")):
+        if not p.is_file() or p.suffix.lower() not in SOURCE_SUFFIXES + HEADER_SUFFIXES:
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        new = RE_GMP_INCLUDE.sub(lambda m: f"#ifndef __SYNTHESIS__\n{m.group(1)}\n#endif  // hlsfactory: extraction repair", text)
+        if new != text:
+            p.write_text(new, encoding="utf-8")
+            out.append(p.relative_to(dir_design).as_posix())
     return out
 
 
@@ -273,6 +328,7 @@ def repair_extraction(dir_design: Path, dir_clone: Path | None = None) -> dict:
         log["data"] = repair_data_files(dir_design, clone)
     log["std_includes"] = repair_std_includes(dir_design)
     log["ap_cint"] = repair_ap_cint(dir_design)
+    log["gmp"] = repair_gmp_include(dir_design)
     log["sources"] = oracle_sources(dir_design)
     (Path(dir_design) / REPAIR_LOG).write_text(json.dumps(log, indent=2), encoding="utf-8")
     return log

@@ -1,8 +1,8 @@
-# Translation flow: Vitis HLS -> Catapult HLS, XLS, Bambu, Dynamatic
+# Translation flow: Vitis HLS -> Catapult HLS, XLS, Bambu, Dynamatic, Altera HLS IP Gen
 
 Cross-tool translation flows built on the existing Pi-in-Docker agent harness. A standalone Vitis HLS
 design folder (as produced by HLSFactory-Agent) becomes an equivalent design for a target tool. Targets
-are data (`TargetSpec` in `translate.py`): Catapult, Bambu and Dynamatic are complete through synthesis, XLS through emulation.
+are data (`TargetSpec` in `translate.py`): Catapult, Bambu, Dynamatic and Altera HLS IP Gen are complete through synthesis, XLS through emulation.
 
 Code: `hlsfactory_agent/translate.py` (targets, prompt, checks, run class), `scan.py` (inventory),
 `rewrite.py` (mechanical pre-pass). Tests: `tests/`.
@@ -13,8 +13,10 @@ Code: `hlsfactory_agent/translate.py` (targets, prompt, checks, run class), `sca
    written as `scan.json` for the agent and used later to check the report.
 2. **Oracle**: the design's own testbench must pass on its original code (`run_oracle_check`). Before it,
    `repair_top` and `normalize_vitis_script` fix the extracted `synth.tcl` (top name, unset Tcl variables,
-   include paths, removed options), and `--repair-extraction` (`extraction_repair.py`) makes escaped includes
-   resolve and recovers missing headers and data files from a repository clone (`--repo-clone`).
+   include paths, removed options), and `--repair-extraction` (`extraction_repair.py`) makes escaped and
+   absolute includes resolve and recovers missing headers and data files from a repository clone (`--repo-clone`).
+   A link that fails on a float `hls::` math function is repeated with libm behind those names (`hls_math: libm`
+   in `oracle.json`).
 3. **Mechanical pre-pass**: `rewrite.py` copies the design and swaps headers and types, moves loop
    pragmas to the target's placement, drops pragmas with no equivalent, inserts the top marker, and
    writes `rewrite_log.json` with a `residue` list of what it could not do safely. No numerics are guessed.
@@ -175,11 +177,13 @@ Loop pragmas use Bambu's spellings on the line before the loop (`#pragma HLS unr
 `#pragma HLS inline`); `PIPELINE` is dropped (Bambu rejects it on loops) and `DATAFLOW` is dropped (lossy).
 No top marker: `run_bambu.sh` names the top with `--top-fname` and infers interfaces
 (`--generate-interface=INFER`: `ac_channel` parameters become FIFOs, arrays memories). Synthesis runs the
-extracted AppImage (`BAMBU_APPDIR`, default `/export/hdd/scratch/tshukla31/tools/bambu-2024.10`) in the
+extracted AppImage (`BAMBU_APPDIR`, default `/export/hdd/scratch/tshukla31/tools/bambu-2026.11`; 2024.10 sits beside it) in the
 container at 10 ns (`-I.` for the shim headers); PASS means `<top>.v` was written, area/DSP/FF come from
 the log, latency is not measured. Bambu 2024.10 aborts on a top that returns an ac type by value, so the
 pre-pass makes it `void` with a trailing `ret_out` reference and leaves the testbench call sites as residue;
-a loop label moves above the pragma. One recovery step: `unexpected pattern` from interface inference
+a loop label moves above the pragma. 2026.11 pipelines innermost single-block loops by itself (log line
+`II=<n> solution found for loop (BB<k>)`, not parsed yet). One recovery step: `unexpected pattern`
+(`USE PATTERN unexpected` in 2026.11) from interface inference
 (a pointer the top passes to memcpy) reruns with `--generate-interface=MINIMAL`.
 
 ## Dynamatic target
@@ -199,6 +203,25 @@ written and the C/RTL co-simulation matched, latency is the simulated cycle coun
 exactly one `CALL_KERNEL`, naming the function the file is named after (the verifier records one transaction).
 Recovery steps, one per round: `on-merges` buffering when profiling or the MILP failed, `--disable-lsq` when
 the log names the LSQ.
+
+## Altera HLS IP Gen target
+
+`--target altera`. SYCL (HLS IP Gen 2026.1 beta, `ahls`; the C++ `i++` compiler is discontinued). The top
+function stays as it is, array parameters as pointers and marked `SYCL_EXTERNAL`; a functor `<Top>Kernel` with one
+member per parameter and `[[intel::kernel_args_restrict]] void operator()() const { top(...); }` is the kernel;
+the testbench allocates the kernel's arrays with `hls_alloc<T>(N)` and calls `HLS_RUN(<Top>Kernel, args...)`
+(both from `hls_sycl_tb.hpp`, provided next to the design). `ap_int`/`ap_fixed` become the SYCL `ac_int`/`ac_fixed`
+with Catapult's template arguments; `PIPELINE II=n` becomes `[[intel::initiation_interval(n)]]` and `UNROLL`
+`#pragma unroll [n]` on the line before the loop; `hls::stream` becomes a file-scope pipe; `DATAFLOW`, `INLINE`,
+`INTERFACE` are dropped; `hls::vector` is untranslatable. The compile checks and the testbench run use `ahls` in
+emulation mode (the install is mounted into the agent's container), the synthesis gate is the Agilex 7
+early-link compile (`run_altera.sh`, `-fsycl-link=early`, no Quartus licence): the HLS compiler emits the RTL IP (`design.prj/*.sv`) and the resource report, the same point Catapult's gate stops at, Quartus never runs. PASS = the RTL present, no compiler error and the
+resource summary written (ALUT/FF/RAM/DSP/MLAB, largest loop II). Recovery: a loop whose requested II is a compile
+error loses its attribute (`drop_ii`; both wordings of the error, and the edit lands on the original of a
+`src_`-prefixed copy the driver makes for a file name that does not start with a letter). The install is the lab's
+`/tools/software/altera/hls/2026.1_beta` (`ALTERA_HLS_PATH` overrides). Pilots: 20 array-and-loop designs
+(S2CBench, balor) 20/20 through the report; 10 pragma-heavy designs (Spector 6, blaze, CHIP-KNN, ScaleHLS 2mm,
+fpgaconvnet relu with streams and DATAFLOW) all through the report, two of them via `drop_ii`.
 
 ## Run statistics
 

@@ -119,6 +119,8 @@ class HLSFactoryAgentRun:
             environment={"OPENROUTER_API_KEY": self.api_key},
             workdir="/workspace/run_area",
         )
+        # the agent's `cp` leaves root-owned 644 files; the host-side repair pass edits the designs in place
+        container.exec_run(["sh", "-lc", "chmod -R a+rwX /workspace/run_area/output_hls_designs"])
         if exit_code != 0:
             raise RuntimeError(f"Failed to get pi agent output: {output_agent}")
 

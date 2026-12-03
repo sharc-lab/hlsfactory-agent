@@ -252,3 +252,38 @@ def test_conditional_region_keeps_no_blocks_and_repeated_stage_gets_instances(tm
     assert "template <class T> static void dup__1(" in c and "dup<T>(a, b, n);" in c
     assert "    load__1(in1, a, 1);\n    load__2(in2, b, 1);\n    dup__1<int>(a, c, 1);\n    dup__2<int>(b, c, 1);" in c
     assert any("called 2 times" in b.get("reason", "") for b in log["blocks"])
+
+
+def test_oracle_hls_math_fallback():
+    from hlsfactory_agent.translate import DIR_VITIS_HLS_INCLUDE, ORACLE_HLS_MATH, RE_HLS_MATH_UNDEFINED
+
+    assert RE_HLS_MATH_UNDEFINED.search("rmsnorm.cpp:(.text+0x2f): undefined reference to `hls::sqrtf(float)'")
+    assert RE_HLS_MATH_UNDEFINED.search("ld.lld: error: undefined symbol: hls::log2(float)")
+    assert not RE_HLS_MATH_UNDEFINED.search("undefined reference to `my::helper(int)'")
+    assert "ORACLE_F1(sqrt)" in (DIR_VITIS_HLS_INCLUDE / ORACLE_HLS_MATH).read_text(encoding="utf-8")
+
+
+def test_vitis_script_drops_included_units_and_adds_csynth(tmp_path: Path):
+    from hlsfactory_agent.extraction_repair import repair_std_includes
+    from hlsfactory_agent.translate import normalize_vitis_script
+
+    d = tmp_path / "aes"
+    d.mkdir()
+    (d / "aes.cpp").write_text('#include "aes_key.c"\nint decrypt() { return 0; }\n', encoding="utf-8")
+    (d / "aes_key.c").write_text("int key(globalvars *g) { return 0; }\n", encoding="utf-8")
+    (d / "h.h").write_text("void f(std::vector<int> v);\n", encoding="utf-8")
+    (d / "synth.tcl").write_text("open_project p\nset_top decrypt\nadd_files aes.cpp\nadd_files aes_key.c\nadd_files -tb tb.cpp\n"
+                                 "open_solution s1\nexit\n", encoding="utf-8")
+    assert normalize_vitis_script(d) == {"included_units_dropped": ["aes_key.c"], "csynth_added": True}
+    assert (d / "synth.tcl").read_text(encoding="utf-8").endswith("add_files -tb tb.cpp\nopen_solution s1\ncsynth_design\nexit\n")
+    assert normalize_vitis_script(d) == {}
+    assert repair_std_includes(d) == {"h.h": ["#include <vector>"]}
+
+
+def test_gmp_include_is_fenced_for_synthesis(tmp_path: Path):
+    from hlsfactory_agent.extraction_repair import repair_gmp_include
+
+    (tmp_path / "k.h").write_text('#include <gmp.h>\n#define __gmp_const const\n#include "ap_int.h"\n', encoding="utf-8")
+    assert repair_gmp_include(tmp_path) == ["k.h"]
+    assert (tmp_path / "k.h").read_text(encoding="utf-8").startswith("#ifndef __SYNTHESIS__\n#include <gmp.h>\n#endif  // hlsfactory")
+    assert repair_gmp_include(tmp_path) == []

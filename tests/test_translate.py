@@ -741,6 +741,13 @@ def test_bambu_target_keeps_float_and_uses_its_own_pragma_forms(tmp_path: Path):
     (tmp_path / "synth_stdout.log").write_text("    Parameter @500069 a\nerror -> unexpected pattern\n", encoding="utf-8")
     assert bambu_degrade_step(tmp_path, tmp_path / "d1") == "interface:minimal"
     assert "--generate-interface=MINIMAL" in (tmp_path / "d1" / "run_bambu.sh").read_text(encoding="utf-8") and not (tmp_path / "d1" / "mac.v").exists()
+    # 2026.11 words both messages differently
+    from hlsfactory_agent.targets.bambu import classify_bambu_error
+
+    (tmp_path / "synth_stdout.log").write_text("error -> USE PATTERN unexpected: ret %7901\nPlease report bugs to <panda-info@polimi.it>\n", encoding="utf-8")
+    assert classify_bambu_error((tmp_path / "synth_stdout.log").read_text(encoding="utf-8")) == "interface-inference"
+    assert bambu_degrade_step(tmp_path, tmp_path / "d2") == "interface:minimal"
+    assert classify_bambu_error("error -> Some operations could not be mapped to any functional unit in the selected resource library.") == "no-library-component"
 
 
 def test_retry_stats_and_stage_timer():
@@ -832,3 +839,104 @@ def test_dynamatic_target_rewrites_to_c_types_and_parses_its_cosim_report(tmp_pa
     (tmp_path / "synth_stdout.log").write_text("[FATAL] Failed to lower to HW: LSQ generation failed\n", encoding="utf-8")
     assert dynamatic_degrade_step(tmp_path, tmp_path / "d1") == "lsq:off"
     assert "compile --disable-lsq --buffer-algorithm" in (tmp_path / "d1" / "run_dynamatic.dyn").read_text(encoding="utf-8") and not (tmp_path / "d1" / "out").exists()
+
+
+def test_altera_target_prepass_checks_report_and_recovery(tmp_path: Path):
+    from hlsfactory_agent.tools import altera_installation
+    from hlsfactory_agent.targets.altera import ALTERA, altera_degrade_step, check_kernel_submission, parse_altera_report, render_altera_driver
+    from hlsfactory_agent.translate import compile_commands, feasibility
+
+    assert altera_installation(tmp_path / "nowhere") is None
+    drv = render_altera_driver("k", ["k.cpp"], "testbench.cpp")
+    assert "-Xshardware -fsycl-link=early -Xstarget=Agilex7 -Xsclock=100MHz -I. $srcs -o design.a" in drv and "for f in k.cpp testbench.cpp; do" in drv
+    assert all(t in drv for t in ALTERA.driver_required_tokens)
+    syntax_cc, build_cc = compile_commands(ALTERA)
+    assert syntax_cc.endswith("/ahls") and build_cc.endswith("/ahls -DFPGA_EMULATOR -Xsemulator") and not ALTERA.fence
+    assert "HLS_RUN" in ALTERA.synth_files["hls_sycl_tb.hpp"]
+
+    src = tmp_path / "in"
+    src.mkdir()
+    (src / "k.cpp").write_text(
+        '#include <ap_int.h>\n#include "hls_math.h"\n#include <hls_stream.h>\n'
+        "void k(ap_int<32> a[8], ap_uint<12> b[8], hls::stream<int> &s) {\n#pragma HLS INLINE\n"
+        "  L1: for (int i = 0; i < 8; i++) {\n#pragma HLS PIPELINE II=2\n    b[i] = a[i];\n  }\n"
+        "  for (int j = 0; j < 8; j++) {\n#pragma HLS UNROLL factor=4\n    b[j] += 1;\n  }\n"
+        "  for (int j = 0; j < 8; j++) {\n#pragma HLS UNROLL\n    b[j] += 1;\n  }\n}\n",
+        encoding="utf-8",
+    )
+    (src / "testbench.cpp").write_text('#include <cstdio>\nint main() { printf("ok\\n"); return 0; }\n', encoding="utf-8")
+    (src / "synth.tcl").write_text("set_top k\n", encoding="utf-8")
+    log = rewrite_design(src, tmp_path / "out", ALTERA, "k")
+    text = (tmp_path / "out" / "k.cpp").read_text(encoding="utf-8")
+    assert "#include <sycl/ext/altera/ac_types/ac_int.hpp>" in text and "<cmath>" in text and "<sycl/ext/altera/fpga_extensions.hpp>" in text
+    assert text.startswith("#include <sycl/sycl.hpp>\n")  # the attributes need it
+    assert "ac_int<32, true> a[8]" in text and "ac_int<12, false> b[8]" in text and "hls::stream<int> &s" in text
+    assert "  L1:\n  [[intel::initiation_interval(2)]]\n  for (int i" in text
+    assert "#pragma unroll 4\n  for (int j" in text and "#pragma unroll\n  for (int j" in text
+    assert "PIPELINE" not in text and "INLINE" not in text and "None" not in text
+    assert any(e["kind"] == "inline" for e in log["pragmas_dropped"]) and any("hls::stream" in r["reason"] for r in log["residue"])
+    scan = {"types": [{"kind": "hls::vector", "file": "k.cpp", "line": 1}, {"kind": "hls::stream", "file": "k.cpp", "line": 1}]}
+    assert [b["kind"] for b in feasibility(scan, ALTERA)] == ["hls::vector"]
+
+    out = tmp_path / "out"
+    assert "HLS_RUN" in (out / "hls_sycl_tb.hpp").read_text(encoding="utf-8")  # shipped with the design
+    (out / "testbench.cpp").write_text('#include "../altera_include/hls_sycl_tb.hpp"\nint main() { return 0; }\n', encoding="utf-8")
+    assert any("altera_include" in l["text"] for l in check_translated_design(out, ALTERA)["leftovers"])
+    assert len(check_kernel_submission(out)) == 2
+    (out / "k.h").write_text("struct KKernel { int *a; [[intel::kernel_args_restrict]] void operator()() const {} };\n", encoding="utf-8")
+    (out / "testbench.cpp").write_text('#include "hls_sycl_tb.hpp"\nint main() { HLS_RUN(KKernel, 0); return 0; }\n', encoding="utf-8")
+    assert check_kernel_submission(out) == []
+
+    run = tmp_path / "run"
+    j = run / "design.prj" / "reports" / "resources" / "json"
+    j.mkdir(parents=True)
+    (run / "synth_stdout.log").write_text("k.cpp:7: Compiler Error: Couldn't achieve user-specified II for loop\nError: Verilog generator FAILED.\n", encoding="utf-8")
+    r = parse_altera_report(run)
+    assert r.status == "FAILED" and r.failure_class == "ii-unachievable" and "user-specified II" in r.first_error
+    (run / "synth_stdout.log").write_text("", encoding="utf-8")
+    assert parse_altera_report(run).failure_class == "no-report"
+    (j / "summary.ndjson").write_text(
+        '{"summary_type":"estimatedResources","columns":["", "ALUTs ", "FFs  ", "RAMs ", "DSPs ", "MLABs", "Frac. DSPs"], "id":1}\n'
+        '{"parent":"estimatedResources","name":"Total","data":[1633, 4509, 19, 0, 7, 0]}\n'
+        '{"parent":"estimatedResources","name":"Available","data":["974400", "1948800", "7110", "4510", "24360", "0"]}\n', encoding="utf-8")
+    (j / "loops.ndjson").write_text(
+        '{"columns":["", "Pipelined", "II", "Speculated iterations", "Details"], "id":0, "depth":0}\n'
+        '{"id":1, "parent":0, "depth":1, "name":"Kernel: K", "data":["", "", ""]}\n'
+        '{"id":2, "parent":1, "depth":2, "name":"K.B1", "data":["Yes", "~2", "5"]}\n', encoding="utf-8")
+    r = parse_altera_report(run)
+    assert r.status == "PASS" and r.resources == {"LUT": 1633, "FF": 4509, "RAM": 19, "DSP": 0, "MLAB": 7, "max_II": 2}
+
+    shutil.copy(out / "k.cpp", run / "k.cpp")
+    line = next(n for n, l in enumerate((run / "k.cpp").read_text(encoding="utf-8").splitlines(), 1) if "for (int i" in l)
+    (run / "synth_stdout.log").write_text(f"../k.cpp:{line}: Compiler Error: Couldn't achieve user-specified II for loop\n", encoding="utf-8")
+    assert altera_degrade_step(run, tmp_path / "d1") == f"drop_ii:k.cpp:{line - 1}"
+    assert "initiation_interval(2)" not in (tmp_path / "d1" / "k.cpp").read_text(encoding="utf-8") and not (tmp_path / "d1" / "design.prj").exists()
+    (tmp_path / "d1" / "synth_stdout.log").write_text("Error: Verilog generator FAILED.\n", encoding="utf-8")
+    assert altera_degrade_step(tmp_path / "d1", tmp_path / "d2") is None
+    # the other wording, reported against the driver's src_ copy of a badly named file: the original is edited
+    shutil.copy(out / "k.cpp", run / "2k.cpp")
+    shutil.copy(out / "k.cpp", run / "src_2k.cpp")
+    (run / "synth_stdout.log").write_text(
+        f"./src_2k.cpp:{line}: Compiler Error: Couldn't achieve user specified pragma ii directive as the loop could not be pipelined.\n", encoding="utf-8")
+    assert parse_altera_report(run).failure_class == "ii-unachievable"
+    assert altera_degrade_step(run, tmp_path / "d3") == f"drop_ii:2k.cpp:{line - 1}"
+    assert "initiation_interval(2)" not in (tmp_path / "d3" / "2k.cpp").read_text(encoding="utf-8")
+
+
+def test_dut_only_rules_follow_the_dut_include_closure(tmp_path: Path):
+    """A shipped host library nothing includes is neither DUT nor testbench; for Altera only device-code files count."""
+    from hlsfactory_agent.translate import dut_files, get_target, testbench_files
+
+    d = tmp_path / "out"
+    (d / "lib").mkdir(parents=True)
+    (d / "k.cpp").write_text('#include "k.h"\nSYCL_EXTERNAL void top(int *a) { [[intel::initiation_interval(1)]] for (int i = 0; i < 4; i++) a[i]++; }\n', encoding="utf-8")
+    (d / "k.h").write_text('#include "lib/util.h"\nvoid top(int *a);\n', encoding="utf-8")
+    (d / "lib" / "util.h").write_text("#include <string>\ninline void setenv_(std::string const &k) {}\n", encoding="utf-8")
+    (d / "lib" / "opencl.h").write_text("#include <vector>\nstd::vector<int> devices();\n", encoding="utf-8")
+    (d / "testbench.cpp").write_text('#include "k.h"\n#include "tb.h"\nint main() { printf("x"); }\n', encoding="utf-8")
+    (d / "tb.h").write_text("#include <string>\nstd::string path;\n", encoding="utf-8")
+    assert dut_files(d) == {"k.cpp", "k.h", "lib/util.h"}
+    assert testbench_files(d) == {"testbench.cpp", "tb.h"}
+    assert dut_files(d, get_target("altera")) == {"k.cpp"}
+    r = check_translated_design(d, get_target("altera"))
+    assert {l["file"] for l in r["leftovers"]} <= {"k.cpp"}, r["leftovers"]  # util.h's std::string is host-only

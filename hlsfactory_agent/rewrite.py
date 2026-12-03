@@ -16,22 +16,25 @@ from collections import Counter
 from pathlib import Path
 
 from hlsfactory_agent.scan import collect_defines, resolve_int
-from hlsfactory_agent.translate import RE_COMMENT, SOURCE_SUFFIXES, TargetSpec, in_class_body, testbench_files
+from hlsfactory_agent.translate import RE_COMMENT, SOURCE_SUFFIXES, TargetSpec, dut_files, in_class_body, testbench_files
 
 HEADER_MAPS: dict[str, dict[str, str]] = {
     "catapult": {"ap_int.h": "ac_int.h", "ap_fixed.h": "ac_fixed.h", "hls_stream.h": "ac_channel.h"},
     "xlscc": {"ap_int.h": "ac_int.h", "ap_fixed.h": "ac_fixed.h", "hls_stream.h": "xls_emu.h"},
     "bambu": {"ap_int.h": "ac_int.h", "ap_fixed.h": "ac_fixed.h", "hls_stream.h": "ac_channel.h"},
     "dynamatic": {"ap_int.h": "stdint.h", "ap_fixed.h": "stdint.h", "hls_stream.h": "stdint.h"},  # fixed point and streams are blocked before the pre-pass
+    "altera": {"ap_int.h": "sycl/ext/altera/ac_types/ac_int.hpp", "ap_fixed.h": "sycl/ext/altera/ac_types/ac_fixed.hpp",
+               "hls_stream.h": "sycl/ext/altera/fpga_extensions.hpp"},  # the SYCL ac_types; streams become pipes by hand
 }
 # how a target spells loop and function pragmas; a None form has no equivalent and the pragma is dropped
 PRAGMA_FORMS: dict[str, dict[str, str | None]] = {
     "catapult": {"pipeline": "#pragma hls_pipeline_init_interval {v}", "unroll": "#pragma hls_unroll {v}", "unroll_full": "#pragma hls_unroll yes", "inline": "#pragma hls_design inline"},
     "bambu": {"pipeline": None, "unroll": "#pragma HLS unroll factor={v}", "unroll_full": "#pragma HLS unroll", "inline": "#pragma HLS inline", "label_own_line": True},
     "dynamatic": {"pipeline": None, "unroll": "#pragma clang loop unroll_count({v})", "unroll_full": "#pragma clang loop unroll(full)", "inline": None, "label_own_line": True},
+    "altera": {"pipeline": "[[intel::initiation_interval({v})]]", "unroll": "#pragma unroll {v}", "unroll_full": "#pragma unroll", "inline": None, "label_own_line": True},
 }
 RE_LABELED_LOOP = re.compile(r"^(\s*)([A-Za-z_]\w*)\s*:\s*((?:for|while)\b.*)$")
-STREAM_MAPS: dict[str, str] = {"catapult": "ac_channel<", "xlscc": "__xls_channel<"}
+STREAM_MAPS: dict[str, str] = {"catapult": "ac_channel<", "xlscc": "__xls_channel<", "altera": "hls::stream<"}  # Altera: left for the agent (pipes)
 MODE_MAP = {
     "AP_TRN": "AC_TRN",
     "AP_TRN_ZERO": "AC_TRN_ZERO",
@@ -67,12 +70,14 @@ RE_INT_LITERAL = re.compile(r"^\d+$")
 DIALECT_TYPES: dict[str, dict[str, str]] = {
     "catapult": {"std::complex": "ac_complex", "complex": "ac_complex", "float": "ac_ieee_float32", "double": "ac_ieee_float64"},
     "bambu": {"std::complex": "ac_complex", "complex": "ac_complex"},  # Bambu synthesizes native float with its soft libm
+    "altera": {"std::complex": "ac_complex", "complex": "ac_complex"},  # SYCL device code has native float; ac_complex from its ac_types
 }
 # hls_math.h declares nothing the target needs: the float math comes from the shims (Catapult) or libm (Bambu)
 DIALECT_HEADERS: dict[str, dict[str, str]] = {
     t: {"<complex>": "<ac_complex.h>", '"hls_math.h"': "<cmath>", "<hls_math.h>": "<cmath>"} for t in ("catapult", "bambu")
 }
 DIALECT_HEADERS["dynamatic"] = {'"hls_math.h"': "<math.h>", "<hls_math.h>": "<math.h>"}
+DIALECT_HEADERS["altera"] = {"<complex>": "<sycl/ext/altera/ac_types/ac_complex.hpp>", '"hls_math.h"': "<cmath>", "<hls_math.h>": "<cmath>"}
 # Dynamatic is C: ap_int<N> becomes the stdint type of that width or a bit-precise _BitInt(N)
 STDINT_WIDTHS = ("8", "16", "32")
 RE_VITIS_LIB_COPY = re.compile(r"\b_AP_[WIQON]\b")  # the template parameters of a copied ap_int/ap_fixed library header
@@ -700,11 +705,18 @@ def _rewrite_dialect(lines: list[str], target: TargetSpec, log: dict, rel: str, 
         out.append(line)
     if testbench:
         return lines
+    return _add_required_includes(out, target, log, rel)
+
+
+def _add_required_includes(out: list[str], target: TargetSpec, log: dict, rel: str) -> list[str]:
+    """The target's include for each construct the file uses, on top; run again after the pragma step, whose
+    attributes may need a header too (SYCL)."""
     text = "\n".join(out)
     code = RE_COMMENT.sub("", text)
     for needed, inc in reversed(target.required_includes):
         if re.search(needed, code) and inc not in text and inc.replace("<stdint.h>", "<cstdint>") not in text:
             out.insert(0, inc)
+            text = inc + "\n" + text
             log["headers"].append({"file": rel, "line": 1, "before": "", "after": inc})
     return out
 
@@ -770,6 +782,10 @@ def _rewrite_pragmas(lines: list[str], target: TargetSpec, log: dict, rel: str, 
             anchor = _find_back(out, RE_LOOP.match)
         elif kind == "inline":
             new = forms["inline"]
+            if new is None:
+                entry["reason"] = f"no inline pragma in {target.display_name}"
+                log["pragmas_dropped"].append(entry)
+                continue
             code_of = lambda s: s.split("//", 1)[0].rstrip()  # `) {  // L90`
             anchor = _find_back(out, lambda s: bool(RE_FN_HEADER_END.search(code_of(s))) and not RE_LOOP.match(s) and not s.lstrip().startswith("if"))
             if anchor is not None:  # a signature that spans lines: the pragma goes before its first line, not inside the parameter list
@@ -1086,6 +1102,9 @@ def rewrite_design(dir_in: Path, dir_out: Path, target: TargetSpec, top: str | N
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, dst)
 
+    if target.name == "altera":  # the testbench helpers ship with the design, so `#include "hls_sycl_tb.hpp"` is the only form
+        shutil.copy2(target.include_dir / "hls_sycl_tb.hpp", dir_out / "hls_sycl_tb.hpp")
+        log["headers"].append({"file": "hls_sycl_tb.hpp", "line": 0, "before": "", "after": "testbench helpers written next to the design"})
     if top and target.name in ("catapult", "bambu", "dynamatic"):  # Dynamatic's translator segfaults on `T x[]`
         _size_unsized_params(dir_out, top, log)
     if target.name == "catapult":
@@ -1094,6 +1113,7 @@ def rewrite_design(dir_in: Path, dir_out: Path, target: TargetSpec, top: str | N
         _void_class_return(dir_out, top, log)
 
     tb_files = testbench_files(dir_out)
+    dut_set = dut_files(dir_out, target)
     sources = [q for q in dir_out.rglob("*") if q.is_file() and q.suffix.lower() in SOURCE_SUFFIXES]
     alias_channel = _local_alias_channel(channel_aliases(q.read_text(encoding="utf-8", errors="replace") for q in sources))
     for p in sorted(dir_out.rglob("*"), key=lambda q: (q.name == "testbench.cpp", str(q))):
@@ -1128,6 +1148,8 @@ def rewrite_design(dir_in: Path, dir_out: Path, target: TargetSpec, top: str | N
                 (dir_out / m.group(1)).write_text(shim, encoding="utf-8")
                 log["headers"].append({"file": m.group(1), "line": 0, "before": "", "after": "shim written"})
         new_lines = _rewrite_pragmas(new_lines, target, log, rel, defines)
+        if rel not in tb_files and DIALECT_TYPES.get(target.name):
+            new_lines = _add_required_includes(new_lines, target, log, rel)
         if top and target.top_marker and p.suffix.lower() in (".cpp", ".cc", ".c") and not log["top_marker"]["inserted"]:
             new_lines = _insert_top_marker(new_lines, top, target, log, rel)
         if blocks and rel not in tb_files:
@@ -1139,7 +1161,7 @@ def rewrite_design(dir_in: Path, dir_out: Path, target: TargetSpec, top: str | N
         for k, l in enumerate(text.splitlines(), start=1):
             if l.lstrip().startswith("//"):
                 continue
-            for pat in target.forbidden_patterns + (() if rel in tb_files else target.dut_forbidden_patterns):
+            for pat in target.forbidden_patterns + (target.dut_forbidden_patterns if rel in dut_set else ()):
                 if re.search(pat, l) and not ("ac_channel" in pat and in_class_body(new_lines, k - 1)):
                     log["residue"].append({"file": rel, "line": k, "reason": f"still matches `{pat}`: {l.strip()}"})
                     break

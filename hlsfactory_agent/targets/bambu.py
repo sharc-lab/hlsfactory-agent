@@ -20,7 +20,7 @@ def render_bambu_driver(top: str, sources: list[str]) -> str:
     )
 
 
-# first match wins; keys are message fragments from the Bambu log
+# first match wins; keys are message fragments from the Bambu log (2024.10 and 2026.11 word two of them differently)
 FAILURE_CLASSES = (
     ("Missing interface mode attribute", "missing-interface"),
     ("pragma not supported", "unsupported-pragma"),
@@ -28,7 +28,9 @@ FAILURE_CLASSES = (
     ("Front-end compiler returns an error", "compile-error"),
     ("not found in IR", "top-not-found"),
     ("Vertices not completely allocated", "no-library-component"),
+    ("could not be mapped to any functional unit", "no-library-component"),
     ("unexpected pattern", "interface-inference"),
+    ("USE PATTERN unexpected", "interface-inference"),
     ("Bad Parameters format", "bad-option"),
     ("clock constraint too tight", "clock-too-tight"),
     ("Please report bugs", "tool-crash"),
@@ -36,6 +38,7 @@ FAILURE_CLASSES = (
     ("error in backend: Plugin Error", "plugin-error"),
 )
 RE_ERROR = re.compile(r"^(?:.*: error: .*|error -> .*)$", re.M)
+INFERENCE_GAVE_UP = tuple(key for key, name in FAILURE_CLASSES if name == "interface-inference")
 
 
 def classify_bambu_error(log: str) -> str:
@@ -63,11 +66,11 @@ SYNTH_OUTPUTS = ("HLS_output", "*.v", "*.mem", "synth_stdout.log", "synthesize_*
 
 
 def bambu_degrade_step(dir_failed: Path, dir_next: Path) -> str | None:
-    """Interface inference gives up on a pointer the top passes to memcpy (`unexpected pattern`); the MINIMAL
+    """Interface inference gives up on a pointer the top passes to memcpy (`unexpected pattern`, `USE PATTERN unexpected` in 2026.11); the MINIMAL
     interface mode synthesizes it with plain memory ports. Nothing else is touched."""
     log = (dir_failed / "synth_stdout.log").read_text(encoding="utf-8", errors="replace") if (dir_failed / "synth_stdout.log").exists() else ""
     driver = dir_failed / "run_bambu.sh"
-    if "unexpected pattern" not in log or not driver.exists() or "--generate-interface=INFER" not in driver.read_text(encoding="utf-8"):
+    if not any(k in log for k in INFERENCE_GAVE_UP) or not driver.exists() or "--generate-interface=INFER" not in driver.read_text(encoding="utf-8"):
         return None
     shutil.copytree(dir_failed, dir_next, ignore=shutil.ignore_patterns(*SYNTH_OUTPUTS))
     f = dir_next / "run_bambu.sh"

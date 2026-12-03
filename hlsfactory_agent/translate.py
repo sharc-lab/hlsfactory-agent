@@ -16,7 +16,7 @@ import shlex
 import shutil
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import docker
 from docker.models.containers import Container
@@ -34,6 +34,7 @@ from hlsfactory_agent.targets.catapult import (
 )
 from hlsfactory_agent.targets.bambu import BAMBU, render_bambu_driver
 from hlsfactory_agent.targets.dynamatic import DYNAMATIC, render_dynamatic_driver
+from hlsfactory_agent.targets.altera import ALTERA, render_altera_driver
 from hlsfactory_agent.targets.xlscc import XLSCC, render_xlscc_driver
 from hlsfactory_agent.utils import load_jsonl_text
 
@@ -76,7 +77,7 @@ SOURCE_SUFFIXES = (".cpp", ".cc", ".c", ".h", ".hpp")
 # --------------------------------------------------------------------------------------
 
 
-TARGETS: dict[str, TargetSpec] = {CATAPULT.name: CATAPULT, XLSCC.name: XLSCC, BAMBU.name: BAMBU, DYNAMATIC.name: DYNAMATIC}
+TARGETS: dict[str, TargetSpec] = {CATAPULT.name: CATAPULT, XLSCC.name: XLSCC, BAMBU.name: BAMBU, DYNAMATIC.name: DYNAMATIC, ALTERA.name: ALTERA}
 
 
 def get_target(name: str) -> TargetSpec:
@@ -120,12 +121,17 @@ def render_driver(target: TargetSpec, top: str, sources: list[str], testbench: s
         return render_bambu_driver(top, sources)
     if target.name == "dynamatic":
         return render_dynamatic_driver(top, sources)
+    if target.name == "altera":
+        return render_altera_driver(top, sources, testbench)
     return render_catapult_run_tcl(top, sources, testbench)
 
 
 def compile_commands(target: TargetSpec) -> tuple[str, str]:
     """(syntax check, testbench build) compiler prefixes. A C target is checked as C, the way its tool compiles
-    the kernel, and its test program is built as C++ the way Dynamatic's co-simulation builds it."""
+    the kernel, and its test program is built as C++ the way Dynamatic's co-simulation builds it. A target the
+    host clang cannot compile (SYCL) names its own compiler in `check_commands`."""
+    if target.check_commands:
+        return target.check_commands
     if target.language == "c":
         return f"clang -std={target.cxx_std_check}", "clang++ -std=c++17 -x c++"
     return f"clang++ -std={target.cxx_std_check}", f"clang++ -std={target.cxx_std_check}"
@@ -249,7 +255,8 @@ def build_translate_prompt(design_name: str, target: TargetSpec, prepass: bool =
         f"Create `{target.driver_file}` in the output folder. Use exactly this structure, filling in the top function and the "
         "source file names (for Catapult: one `solution file add` line per source file and the testbench with `-exclude true`; "
         "for xlscc: the kernel sources only, never the testbench, and make the script executable; "
-        "for Dynamatic: only the `set-src` line changes, to `/work/<top_function>.c`):\n"
+        "for Dynamatic: only the `set-src` line changes, to `/work/<top_function>.c`; "
+        "for Altera: every .cpp file including `testbench.cpp`, which submits the kernel):\n"
         "```\n"
         f"{driver_example}"
         "```\n"
@@ -386,6 +393,24 @@ def normalize_vitis_script(dir_design: Path) -> dict:
             ):
                 kept[i] = l.replace("add_files", "add_files -tb", 1)
         changes["tops_dropped"] = dropped
+    # a design unit another design unit already #includes (CHStone's `#include "aes_key.c"`) would be compiled a
+    # second time on its own, without its includer's types; the oracle drops the same files
+    units = {}
+    for i, l in enumerate(kept):
+        m = re.match(r"\s*add_files\s+(?!-tb\b)(?:\{([^}]*)\}|\"([^\"]*)\"|(\S+))", l)
+        f = m and next(g for g in m.groups() if g)
+        if f and f.lower().endswith((".cpp", ".cc", ".c")) and (Path(dir_design) / f).is_file():
+            units[i] = f
+    code = {f: re.sub(r"//[^\n]*|/\*.*?\*/", "", (Path(dir_design) / f).read_text(encoding="utf-8", errors="replace"), flags=re.S) for f in units.values()}
+    included = {Path(inc).name for text_f in code.values() for inc in re.findall(r'(?m)^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"', text_f)}
+    drop = {i: f for i, f in units.items() if Path(f).name in included}
+    if drop and len(drop) < len(units):
+        kept = [l for i, l in enumerate(kept) if i not in drop]
+        changes["included_units_dropped"] = sorted(drop.values())
+    if any(re.match(r"\s*open_solution\b", l) for l in kept) and not any(re.match(r"\s*csynth_design\b", l) for l in kept):
+        end = next((i for i in range(len(kept) - 1, -1, -1) if re.match(r"\s*(exit|quit)\b", kept[i])), len(kept))
+        kept.insert(end, "csynth_design")  # the extraction wrote a script that sets the project up and never synthesizes
+        changes["csynth_added"] = True
     new = "\n".join(kept) + "\n"
     if new != text:
         tcl.write_text(new, encoding="utf-8")
@@ -409,9 +434,7 @@ def _licensed(lines: list[str], patterns: tuple[str, ...]) -> bool:
     return all(any(re.search(pat, l) for pat in patterns) for l in lines)
 
 
-def testbench_files(d: Path) -> set[str]:
-    """`testbench.cpp` and every header only it reaches through quoted includes: compiled, never synthesized,
-    so the DUT-only rules and the fence do not apply to them."""
+def _include_closure(d: Path) -> tuple[dict[str, Path], Callable[[list[str]], set[str]]]:
     files = {str(p.relative_to(d)): p for p in _iter_source_files(d)}
 
     def reach(roots: list[str]) -> set[str]:
@@ -427,10 +450,35 @@ def testbench_files(d: Path) -> set[str]:
                 todo += hits[:1] if len(hits) == 1 else []
         return seen
 
+    return files, reach
+
+
+def _dut_roots(files: dict[str, Path]) -> list[str]:
+    return [r for r in files if Path(r).suffix.lower() in (".cpp", ".cc", ".c") and r != "testbench.cpp"]
+
+
+def testbench_files(d: Path) -> set[str]:
+    """`testbench.cpp` and every header only it reaches through quoted includes: compiled, never synthesized,
+    so the DUT-only rules and the fence do not apply to them."""
+    files, reach = _include_closure(d)
     if "testbench.cpp" not in files:
         return set()
-    dut = [r for r in files if Path(r).suffix.lower() in (".cpp", ".cc", ".c") and r != "testbench.cpp"]
-    return reach(["testbench.cpp"]) - reach(dut)
+    return reach(["testbench.cpp"]) - reach(_dut_roots(files))
+
+
+def dut_files(d: Path, target: TargetSpec | None = None) -> set[str]:
+    """The files the target's DUT-only rules apply to. By default the kernel sources and every header they reach
+    through quoted includes: what the tool synthesizes. A shipped library file nothing includes (fpgaconvnet's
+    hlslib OpenCL host code) is neither DUT nor testbench and only the dialect rules apply to it. For a
+    whole-program target (SYCL) only the files holding device code count: a host-only helper a kernel header
+    drags in (hlslib's `SetEnvironmentVariable(std::string)`) is legal there and the tool rejects any real use
+    from device code itself."""
+    files, reach = _include_closure(d)
+    dut = reach(_dut_roots(files))
+    if target is not None and target.dut_scope:
+        rx = re.compile(target.dut_scope)
+        dut = {r for r in dut if rx.search(files[r].read_text(encoding="utf-8", errors="replace"))}
+    return dut
 
 
 def _fenced_hunks(dir_output: Path, dir_prepass: Path, target: TargetSpec):
@@ -639,12 +687,14 @@ def check_translated_design(
     leftovers: list[dict] = []
     commented: list[dict] = []
     tb = testbench_files(dir_output)
+    dut = dut_files(dir_output, target)
     for p in sources:
         text = p.read_text(encoding="utf-8", errors="replace")
-        is_tb = str(p.relative_to(dir_output)) in tb
+        rel = str(p.relative_to(dir_output))
+        is_tb = rel in tb
         if not is_tb:
-            leftovers += [{"file": str(p.relative_to(dir_output)), "line": 1, "text": f"missing {inc}"} for inc in _missing_includes(p.name, text, target)]
-        patterns = target.forbidden_patterns + (() if is_tb else target.dut_forbidden_patterns)
+            leftovers += [{"file": rel, "line": 1, "text": f"missing {inc}"} for inc in _missing_includes(p.name, text, target)]
+        patterns = target.forbidden_patterns + (target.dut_forbidden_patterns if rel in dut else ())
         lines = text.splitlines()
         for i, line in enumerate(lines, start=1):
             # printed text may name a Vitis type ("Data type: ap_fixed<32, 4>"); only an #include line keeps its literal
@@ -828,6 +878,10 @@ def compare_outputs(original: str, translated: str) -> dict:
     }
 
 
+ORACLE_HLS_MATH = "oracle_hls_math.cpp"  # harness file in vitis_hls_include: float and double hls:: math over libm
+RE_HLS_MATH_UNDEFINED = re.compile(r"undefined (?:reference to `|symbol: )hls::")
+
+
 def run_oracle_check(
     dir_design: Path,
     docker_image_name: str = DOCKER_IMAGE_NAME,
@@ -839,7 +893,10 @@ def run_oracle_check(
     This is the pre-filter: a design whose testbench does not pass on the original code has no
     oracle for translation. The sources are the ones `synth.tcl` declares (see `oracle_sources`), built with
     the script's `-I`/`-D` flags; when separate compilation fails on duplicate symbols (a header with
-    non-inline functions shared by two kernels) the units are built again as one translation unit. The design
+    non-inline functions shared by two kernels) the units are built again as one translation unit. When the link
+    fails on a float or double `hls::` math function (`hls_math.h` only declares them; Vitis links its own
+    simulation library) the build is repeated with `vitis_hls_include/oracle_hls_math.cpp`, libm behind the same
+    names, and the result records `hls_math: libm`. The design
     is copied into a scratch folder (`dir_scratch`, else the system temp dir) so the testbench may write files.
     """
     import tempfile
@@ -879,14 +936,19 @@ def run_oracle_check(
             result["run"] = {"exit_code": None, "output": "no sources"}
         else:
             cc = f"clang++ -std=c++17 -I{inc} -I{inp} {flags} -w"
-            files = " ".join(shlex.quote(f"{inp}/{s}") for s in sel["sources"])
-            code, output = _container_exec(container, f"{cc} {files} -o /tmp/oracle.out", inp)
+            build = cc + " " + " ".join(shlex.quote(f"{inp}/{s}") for s in sel["sources"])
+            code, output = _container_exec(container, f"{build} -o /tmp/oracle.out", inp)
             if code != 0 and "multiple definition" in output and len(sel["sources"]) > 1:
                 unity = dir_copy / "_oracle_unity.cpp"  # every unit in one, the testbench last
                 unity.write_text("".join(f'#include "{s}"\n' for s in sel["sources"]), encoding="utf-8")
                 result["build_mode"] = "unity"
                 result["separate_build"] = {"exit_code": code, "output": output[-2000:]}
-                code, output = _container_exec(container, f"{cc} {inp}/_oracle_unity.cpp -o /tmp/oracle.out", inp)
+                build = f"{cc} {inp}/_oracle_unity.cpp"
+                code, output = _container_exec(container, f"{build} -o /tmp/oracle.out", inp)
+            if code != 0 and RE_HLS_MATH_UNDEFINED.search(output):
+                result["hls_math"] = "libm"
+                result["link_without_hls_math"] = {"exit_code": code, "output": output[-2000:]}
+                code, output = _container_exec(container, f"{build} {inc}/{ORACLE_HLS_MATH} -o /tmp/oracle.out", inp)
             result["build"] = {"exit_code": code, "output": output[-4000:]}
             if code == 0:
                 code, output = _container_exec(container, f"timeout {timeout_s}s /tmp/oracle.out", inp)
@@ -1220,6 +1282,8 @@ class HLSTranslationRun:
 
         client = docker.from_env()
         tools = [t for t in (installation(self.target.tool), installation("vitis")) if t] if self.agent_tools else []
+        if self.target.check_commands and not self.agent_tools:  # the checks compile with the target's own compiler
+            tools = [t for t in (installation(self.target.tool),) if t]
         container: Container = client.containers.run(
             image=self.docker_image_name,
             command="sleep infinity",  # the attempts and their checks outlast a fixed budget on large designs

@@ -153,3 +153,263 @@ Didn't: The census4 failure list the dashboard showed was partly stale: gesummv,
 Later (minimal runs only, one big rerun at the end): Round 2–5 on the Catapult failure list. Worked: ThunderGP ×8 now pass Vitis (+8 at step 2); knn_fixed_manhattan passes end to end once `#define` continuations/comments and parenthesised local chains size its ports and `/` is integer division; normals_float, correlation and matrix_mul_float recovered (`unroll_cap:full`, `unpipeline:all` after FAILED *or* TIMEOUT in run.py/run_repo.py, `unroll_cap:partial`); blaze ×2, dct_int earlier. Oracle now fails on a bare `FAIL` line (Spector matrix_mul_int's own testbench prints FAIL and exits 0), and the testbench timeout is one constant (120 s) for oracle, container check and prompt. Dataflow: a stage may own a region port (ECASLab load/store stages become blocks), a region called under `if` keeps no blocks (PQC ASM-59), a stage called n times inlines into n wrapper blocks (HIER-43; a wrapper calling a block still instantiates it twice, found on elementwise). 51 tests. Catapult so far +6 (blaze 2, dct_int, normals_float, knn, correlation, matrix_mul_float = 7 with today's); matrix_mul_int drops at step 1.
 Didn't: mldsa/mlkem flat spend all 2400 s in Catapult's front-end compile at 7 GB (design size, not harness). symm/seidel_2d/syr2k/backprop time out with pipelines removed; jacobi-1d/jacobi_2d exhaust 4 recovery rounds before reaching unpipeline (use `--degrade 5` in the final rerun). SERI HIER-11/CRD-304/CRD-349, ECASLab matmul run-time VLAs, twiddles8 CIN-290 and two Catapult crashes stay design-specific. elementwise with per-call wrappers then hit MEM-71 (scalar `size` read by every block); a recovery step maps the named resource to DirectInput and it passes (`direct_input:size`, Catapult +8 today).
 Researched Altera as a fourth target: the C++ `i++` HLS Compiler is discontinued (PDN2404); its successor HLS IP Gen (beta 2026.1, `ahls`) is the SYCL oneAPI-FPGA flow, so an Altera target is a C++-to-SYCL rewrite, not a pragma map. Nothing Altera is installed on chao-srv1.
+
+## 2026-11-04 (Wednesday)
+Worked: Altera HLS IP Gen 2026.1 beta is already on chao-srv1 at `/tools/software/altera/hls/2026.1_beta` (Apptainer image + bundled apptainer, launcher `bin/ahls-sh bash script.sh`; its `$@` is unquoted so pass a script file; `/export` needs `APPTAINER_BINDPATH`). The main HLSFactory repo has `flow_altera.py` driving the same install (csim/synth/cosim, NDJSON report parser) to reuse. Hand SYCL port of uart: emulation compiles in 22 s and the original testbench prints SUCCESS; the Agilex7 early-link report passes in 13 s (1633 ALUTs, 4509 FFs, 19 RAMs, loop II 1) once the functor carries `[[intel::kernel_args_restrict]]`, without it the two pointer ports alias and the requested II is a hard compile error, not a warning as in Vitis. Report lives in `<out>.prj/reports/resources/json/*.ndjson` (`summary.ndjson` estimatedResources, `loops.ndjson` II).
+Later: `altera` target (`targets/altera.py`, resolver `altera_installation`, `--target altera`): the install is bind-mounted into the hlsfactory-agent image (no Apptainer), `TargetSpec.check_commands` lets the checks and the agent's Step 6 compile with `ahls` in emulation mode, the pre-pass maps headers/types to the SYCL ac_types and `PIPELINE`/`UNROLL` to `[[intel::initiation_interval(n)]]`/`#pragma unroll n`, the agent keeps the top (`SYCL_EXTERNAL`, pointer ports) and adds a `<Top>Kernel` functor plus `hls_alloc`/`HLS_RUN` in the testbench (shim `altera_include/hls_sycl_tb.hpp`, written next to the design); PASS = early-link report with resources; recovery `drop_ii`. 52 tests. Pilot on 20 designs (S2CBench 10, balor 10): 20/20 translation checks on the first agent attempt (about 2 min, 1 cent each), 18/20 reports first time; the two misses were harness gaps, fixed: the hardware flow rejects `2mm.cpp` (name must start with a letter: the driver compiles a prefixed copy) and vga's agent included the shim through `../altera_include/` (now shipped with the design and that path forbidden). vga and 2mm pass on rerun: 20/20 reports.
+Didn't: the pilot sets carry almost no pipeline pragmas (balor has only TRIPCOUNT), so `initiation_interval` and the `drop_ii` recovery are untested on real designs; several balor loops schedule at II 89-177 (bbgemm, bfs, fft) where Vitis has the same dependences. Streams/pipes and DATAFLOW untested. Commit d53edef still needs `git push` from an interactive terminal (VS Code askpass socket is stale).
+
+## 2026-11-05 (Thursday)
+Worked: third Altera pilot on 10 pragma-heavy designs (Spector fir/histogram/dct_int/sobel_subdimx/matrix_mul_int/spmv_int, blaze loopBack, CHIP-KNN knn_fixed_manhattan, ScaleHLS 2mm, fpgaconvnet relu with streams and DATAFLOW): 9/10 translation checks on the first agent attempt (knn on the second, after the testbench-literal check), relu's pipes translated correctly, and 10/10 early-link reports after three harness fixes found by the run. `drop_ii` missed two wordings of the same error ("user specified pragma ii directive", sobel) and edited the driver's `src_2mm.cpp` copy that the driver re-creates from `2mm.cpp` on every run (ScaleHLS 2mm; two identical recovery rounds); both fixed, and both designs plus relu pass through `drop_ii`. The DUT-only rules (no std containers/printf) applied to every file outside the testbench closure, so fpgaconvnet's shipped `hlslib` OpenCL host headers failed relu's checks: `translate.dut_files` now scopes them to the kernel's include closure and `TargetSpec.dut_scope` narrows that to device-code files for Altera (SYCL is a whole-program compile; host-only helpers in the closure are legal). 53 tests. Loop IIs: matrix_mul_int 379, histogram 31 (same dependences as Vitis); 2mm II 11 after the drop.
+Didn't: Catapult on the same 10 is 4 pass (fir, spmv_int, loopBack, knn) / 6 fail or timeout, so on pragma-heavy designs Altera is ahead; corpus-wide numbers still need the final rerun. Nothing committed (the 10 Altera files from yesterday plus today's three fixes; user commits).
+Later: Altera on the Catapult failure list (62 designs, `runs/alt1/run_fail1.sh`, in flight): first 21 all pass the checks, 15 pass the gate (incl. designs Vitis itself times out on); misses are three unroll timeouts (ProgSG gemm-ncubed, nw, stencil_stencil2d), ECASLab matmul over the device, and an optimizer crash (LoopFuseHLD) on ScaleHLS jacobi_2d. Correction: I had described the Altera gate as "report only, below Catapult's bar"; the early-link step does emit the RTL IP (backprop 1535 .sv files, uart 146) and HLSFactory's own `flow_altera.py` synth stage is the same command and requires that RTL, so the two gates stop at the same point (HLS compiler to RTL, no vendor logic synthesis). The success marker now requires `design.prj/*.sv`; all 48 PASS records so far have it. mobilenet/resnet18/zfnet ran their oracle at the 120 s default and need `--oracle-timeout 900 --reoracle` after the run.
+
+Later (2): the failure-list run finished (62 designs, 15 repos, 13:03–18:51). Outcome: 21 PASS (balor 3, Spector normals_int,
+CHIP-KNN knn_float_singlepe, hpcc dgemm, fpgaconvnet accum, ProgSG 8 of 11, ScaleHLS seidel_2d/symm/syr2k/zfnet, ThunderGP
+ar/casir); 3 TIMEOUT (ProgSG gemm-ncubed, nw, stencil_stencil2d: fully unrolled loops, 1200 s); 2 FAILED (ECASLab matmul exceeds
+the device, ScaleHLS jacobi_2d optimizer crash); 1 checks miss (ThunderGP casair, no functor after 1801 s); 2 oracle timeouts
+(ScaleHLS mobilenet, resnet18 at the 120 s default); 14 untranslatable (DP-HLS, hls::vector); and 19 with no real attempt:
+from ThunderGP cc (22:56Z) onward every agent session died on OpenRouter 402 (account credits $80.00 used of $80.00; the key's
+own $250 cap is not the limit). The 19: ThunderGP cc/pr/spmv/sssp/wcc, CLINK 2, SERI 6, pasta lu_decompose, PQC mldsa/mlkem,
+SyncNN 3. `runs/alt1/run_fail1b.sh` re-runs them (moves the dead run dirs to `.402-<name>`) and re-oracles mobilenet/resnet18
+with `--oracle-timeout 900`; it needs credits added first. Altera totals so far (pilots + fail1, de-duplicated): 59 real
+attempts (92 minus the 19 and the 14), 55 oracle passers, 54 pass checks, 49 synthesize.
+
+## 2026-11-12
+Worked: Drafted the final-run plan as a page (https://claude.ai/artifact/XxSnqhesNT61wZKkHSknqD, revision 4): 242 designs /
+22 repos, 170 oracle passers translated per target, 129 (oracle and Vitis) as the denominator; chao-srv1 capped at 42 of 64
+threads; phases oracle -> Vitis -> one lane per target (Catapult 10 jobs, Altera 8, Bambu 6, Dynamatic 6);
+about 16 h wall, 60 to 90 USD of model calls. Decided with the user: "synthesizes" stays the headline; initiation interval is a
+second, non-gating "performance kept" column referenced to what Vitis achieved (proposed tolerance 2x), plus a per-target
+ledger of pipeline requests (kept / relaxed / dropped by rule / dropped by recovery).
+Also decided: stage 3 is worded "the translated design is compared against the same testbench" and now requires the
+translated run to print the same output as the original, line for line (today `output_match` is recorded but
+`passed` is static checks and exit code only; 7 of 153 earlier passes differ, mostly a type name or a Vitis header
+warning). XLS is out of the paper (xlscc is not installed here and never synthesized): the tools are Vitis, Catapult,
+Altera, Dynamatic, Bambu.
+Didn't: Nothing launched. Only Catapult and Altera can be scored on achieved
+interval; Vitis and Catapult parsers read top-level figures only, Altera only its largest loop II.
+Next (before launch): credit/licence guard that stops a lane instead of recording a failed translation; Vitis per-loop
+interval parse and the request ledger; Catapult seat count; Bambu 20-design pilot; identical-output gate with a normalisation step; credits (fund 150 USD);
+re-run the 19 designs lost to the 402 (`runs/alt1/run_fail1b.sh`).
+Bambu upstream check (same day): we run 2024.10 (extracted AppImage under scratch `tools/bambu-2024.10`). Upstream tagged
+2026.11 on 2026-11-04 (AppImage at release.bambuhls.eu, 509 MB, uploaded 2026-11-11); it folds in internal releases 2024.11,
+2025.07, 2026.01, 2026.06. Read from the source at both tags: loop `PIPELINE` is still rejected ("Loop pipelining pragma
+not supported"), function pipelining gains styles stp/flp; `ac_channel` gains aggregate (struct) and non-blocking payloads
+(our aggregate-channel failure class); `#pragma HLS array_partition` and `bus` handlers are new; LLVM 18/19 front end;
+default libm uClibc -> Newlib; `--output-directory`; C-based fast simulation. The `llvm.bitreverse` lowering looks the same
+in both (8/16/32/64 only), so those 7 FFT crashes are probably not fixed. Not installed, not run.
+Correction to the Bambu check (loop pipelining): the pragma is rejected in both tags, but 2026.11 pipelines loops by
+itself. `parametric_list_based.cpp` at 2026.11 marks every loop with `isPipelinable()` (innermost, one basic block) and
+schedules it at a tool-chosen II (max of resource and recurrence bounds) unless that is no better than the plain
+schedule; hidden parameter `LP-BB-list` only restricts it to named basic blocks; off under `--discrepancy`. 2024.10 has
+no such path (only function pipelining, `--pipelining=<func>[=II]` or a function-scope pragma, loop-free functions).
+Read from source only; whether it fires on our designs needs the pilot. Source copies at scratch `bambu_upstream_peek/`.
+Bambu 2026.11 set up (same day, at the user's request): AppImage downloaded to scratch `tools/bambu_dl_2026.11/`, extracted
+to `tools/bambu-2026.11`; `DEFAULT_BAMBU_APPDIR` now points there, 2024.10 kept beside it (`BAMBU_APPDIR` selects). It
+bundles clang 13 and 16, so the driver flags are unchanged. Smoke test, synthesis only, on copies of 12 earlier
+translations (`runs/bambu26_smoke`, log `bambu26_smoke.log`): the 8 that passed on 2024.10 pass again, the 4 that failed
+fail again. Automatic loop pipelining is real: MAC logs `II=1 solution found for loop (BB2)`, area 1421 -> 439, DSP 8 -> 1;
+stream design 737 -> 99. Unchanged failures: `llvm.bitreverse` plugin error (n1024_UF1), `ac_channel<hls::vector<...>>`
+payload with no functional unit (n256_UF1, streaming_vadd). Two messages are reworded in 2026.11 (`USE PATTERN unexpected`,
+`could not be mapped to any functional unit`); both added to `FAILURE_CLASSES`, and the INFER-to-MINIMAL recovery step
+keys on either wording (axi_master rescued again, area 2891). 53 tests pass.
+Didn't: the full 40-design comparison (24 imported + 16 FFT) is not run; the `II=` log lines are not parsed (soft-float
+library loops print them too, so the parse must be per function). Next: that comparison, then the II parse for Bambu.
+Extraction question (same day): of the 72 designs outside the 170, 36 fail to compile, 23 fail when run, 13 time out
+(`runs/oracle5/*/translate-*/oracle.json`). By repo: fpgaconvnet 21 (6 a missing data file, 6 wrong values), NN2FPGA 14
+(config/initializer errors), AutoNTT 10 (`tapa.h`), DP-HLS 9, S2CBench 8, hls-fpga-accelerators 3, SERI 2, pasta 2
+(third-party headers), ScaleHLS 2, gemm_hls 1 (testbench wants arguments). Repo commit hashes are not recorded by the
+pipeline; the clones are at scratch `census_repo_clones`. Advice given: consolidate into one manifest and do one repair
+pass on the 72 only, then freeze; no from-scratch re-extraction. Awaiting the user's decision.
+
+## 2026-11-19
+Worked: Laid out the order of work before the final run, at the user's request. No code or runs today.
+Order: (1) user commits the Altera and Bambu 2026.11 work; (2) consolidate the 242 designs into one manifest (repo,
+commit, design, top, files, checksums, duplicate flags) and one benchmark folder; (3) repair pass on the 72 designs that
+fail their original testbench, scripted first, agent only where needed, then freeze; (4) pre-launch code: credit/licence
+guard, identical-output gate with normalisation, Vitis per-loop interval parse and request ledger, Bambu `II=` parse,
+combined queue per target; (5) Bambu 40-design old-vs-new comparison (synthesis only); (6) credits, then Bambu and
+Dynamatic 20-design pilots on the frozen set; (7) final run, then the 40-design repeats.
+Didn't: nothing started; steps 3 (agent part), 6 and 7 wait on OpenRouter credits (account at its 80 USD total).
+
+## 2026-11-26
+Worked: Checked the repos from Justin's paper-filter run (`origin/paper-filtering`, `exp/paper_filter/runs/31-papers`,
+read only; 8 handed off, 3 for review) against "real designs with a testbench". Shallow clones at scratch
+`paperfilter_repo_clones/`, static scan `scratchpad/scan_repos.py`. Verdicts: UT-LCA/ML4Accel-Dataset is an aggregate
+(vitis_examples 28 = our imported set, machsuite 18, polybench 9, rosetta 6, flowgnn 5, gnnbuilder 4, hanqiu 6, edgemoe 1,
+chstone 2); new for us are the GNN sets and Rosetta, about 16 with a testbench in the tool script. breagen/MachSuite: 19
+kernels with harness and check data, no pragmas, almost all already present through balor and ProgSG.
+jianyicheng/HLS-benchmarks: 29 small plain-C kernels, one file with a pragma. MasLiang/AutoClock: 17 variants of about 3
+multi-clock designs, OpenCL host. zhaijiaqi/AccelES: one accelerator, OpenCL host. Rejected: jiahaogai/LLM-for-HLS
+(43k model-generated files), Lucaz97/Agentic-HLS (272 model outputs of 12 base designs, Catapult dialect; related work),
+EPFL-LAP/dynamatic (tool), UCLA-DM/HLSyn (no sources at HEAD, covered by ProgSG), CollectiveHLS, FUSE.
+Didn't: no extraction or testbench run on any of them; OpenRouter is still at 80.18 of 80 USD. `/export/hdd` is at 98%,
+83 GB free (226 GB on 11-12). The Altera and Bambu work is still uncommitted.
+Later (same day): final-run plan page republished as version 5 (candidate repositories table, Bambu 2026.11, consolidation
+and repair rows, disk and credit numbers). Justin's paper-filter tool cannot run from the spreadsheet alone: it reads PDFs
+(the sheet only adds metadata), needs OpenRouter credits (still zero) and a GITHUB_TOKEN (not in our `.env`). The sheet is on
+his branch (`hls_source_indexing/hls_papers_merged.xlsx`, 2517 papers, 844 from 2019 on). Stand-in with no PDFs, credits or
+token: GitHub repository search for the exact title in README or description, plus a distinctive system name as a repo
+name. On Justin's 31 papers it finds 6 of the 12 author repositories his agent found (misses AutoClock, Agentic-HLS,
+LLM-for-HLS, FUSE, HERQULES, elastic-sycl-hls) and returns paper-list repositories as false hits. Launched on the 844
+papers from 2019 on, one request per 10 s, detached: scratch `paper_title_search/` (`hits.jsonl`, `search.log`, sentinel
+`SEARCH_DONE`), about 3 h.
+Next: filter the hits (drop paper lists and the 26 seed repositories), clone and scan the rest for designs with a testbench.
+Title search finished (same day): 844 papers, 0 request errors, 314 with a title hit. `filter_hits.py` left 433 candidate
+repositories (330 paper-list hits, 26 seeds, 356 loose name hits dropped). `tree_scan.py` took a blobless shallow clone of
+each and checked out only C/C++ and TCL files (2.8 GB in total): 197 have no C/C++ at all, 5 skipped as too large
+(HLS-Perf-Prediction-with-GNNs, FADO, triSYCL, RealProbe, LightningSim), 231 scanned. 107 show HLS code beside a `main` or
+a script naming a testbench, 96 after removing copies. Read the layouts of the strongest by hand.
+Shortlist: `paper_title_search/shortlist.csv` (repo, commit, tier, estimate, paper, note) and `handoff_repos.txt`.
+Tier 1, 25 repositories, about 128 designs by static count: hpcn-uam/100G-fpga-network-stack-core 26, ckarfa/FastSim 15,
+Sibylau/HLS_designs 11, jianyicheng/fpt2022-artifact 11 (main checks nothing), sosei-ikeda/cases2022 9,
+petrsocha/hls-crypto 6, Xilinx/hydra 5, jeonghm9764/TwinDNN 5, rockyco/estFreqOffset 5, jianyicheng/iiProver 5,
+walkieq/GNN-JEDInet-FPGA 4, utcs-scea/amorphos-fsrf 4, fpgasystems/fpga-hyperloglog 3, jianyicheng/DSS 3, and 11
+repositories with one or two designs. Tier 2, 22 repositories: OpenCL or TAPA hosts, generated code (UCLA-VAST/Stream-HLS,
+about 100 compiler-written kernels), or parts already counted under ML4Accel. sharc-lab/hls-eval also surfaced (138
+designs: PolyBench, MachSuite, CHStone, Rosetta, FlowGNN, pp4fpga, c2hlsc); overlap with our set not checked.
+Dropped: contest copies of the Vitis Libraries (`hlstrack2025_*`), tool repositories (PandA-bambu, allo, tapa), copies of
+seeds (vastlab-FFT, gemm_hls), HLS-Task-Transfer (HLSyn kernels), a task dump under the HLSPilot name.
+Nothing extracted or run; counts are static. Clones off the shortlist deleted (786 MB kept under `paper_title_search/trees`).
+Plan page republished as version 6 with the shortlist table.
+Not searched: the 1,673 papers before 2019. Recall is about half of Justin's agent, so his tool is still worth running
+on the full sheet once PDFs, credits and a GitHub token exist.
+
+## 2026-11-27
+
+Asked: finalize the title-search shortlist; make sure extraction can run on the designs; drop what is not HLS.
+OpenRouter still at 80.18 of 80 USD, so the extraction agent did not run. Stand-in, no model and no source edits:
+`paper_title_search/prescreen.py` takes each candidate's units (from its own HLS scripts where they resolve, else a
+folder with HLS code and a `main`), resolves includes inside the clone, and builds and runs the original testbench as
+the oracle does (`clang++ -std=c++17`, the repo's `vitis_hls_include`, `hlsfactory-agent` image, own container, no
+network, 120 s). Screening only, not a pipeline result; records in `paper_title_search/prescreen/results*.jsonl`.
+Result, `paper_title_search/shortlist_final.csv` (status ready / blocked / removed) and `handoff_repos.txt` (ready only):
+- Ready, 11 repositories, 53 designs: fpt2022-artifact 11, cases2022 9, hls-crypto 6, estFreqOffset 5, iiProver 5,
+  Limago 4 of 10 (arp_server, iperf2_client, user_abstraction, udp), hydra 4 of 5, GNN-JEDInet 4, DSS 2,
+  sparseMatrixAccelerator 2, DTQR-HLS 1.
+- Blocked by a pipeline gap, 6 designs: SA4 (absolute `#include` of the author's Vitis `gmp.h`; passes once repaired),
+  resnet20_training 2 and DTQR 2D (float `hls::sqrt`/`log2`/`abs` are declared in `hls_math.h` but live in the Vitis
+  math library, so the oracle link fails; DTQR 2D passes with them defined), Limago icmp_server and port_handler
+  (testbench wants pcap files in `argv`; the oracle passes none).
+- Removed, 12 repositories: Sibylau/HLS_designs (`hls_linear_algebra.h`, not in Vitis 2024.1), FastSim (repackaged
+  CHStone and Bambu examples, mostly no pragmas), TwinDNN (test data not in the repo), amorphos-fsrf, fpga-hyperloglog
+  (pre-C++11 code), ntl (Boost, gtest, pcap), inr-arch, FP-Stereo (SDSoC, xfOpenCV), Acamar (a simulator, pragmas
+  commented out), SpMV_ICCAD (no C testbench), SpMM_TCAD and block_lu_hls (crash at run).
+Traps for extraction: cases2022 reads `ARAB/U_<i>.csv` (the folder is `software/synthesis/ARAB`) and exits 0 with
+garbage when it is missing; fpt2022-artifact, iiProver and DSS mains check nothing. Static pragma counts include
+commented-out pragmas (how Acamar got in). Limago's unit tests under `hls/TOE/*` are stale; only its 10 scripts count.
+Not done: extraction, Vitis synthesis. Clones of removed repositories and the check's work copies deleted.
+Plan page republished as version 7.
+
+## 2026-11-28
+
+Asked: implement the two recommended pipeline gaps from the shortlist check (not the test-argument one).
+1. Absolute includes, `extraction_repair.repair_includes`: an include naming a path on the author's machine, quoted or
+   in angle brackets, POSIX or Windows, is always rewritten: the design's own copy of that file name, else `<tail>` for
+   the longest tail a tool or system include directory holds, else a copy recovered from the clone, else unresolved.
+2. Float `hls::` math, `translate.run_oracle_check`: when the link fails on an undefined `hls::` symbol the build is
+   repeated with the new harness file `vitis_hls_include/oracle_hls_math.cpp` (libm behind the float and double names;
+   it includes `hls_math.h`, so the compiler checks every signature). `oracle.json` gets `hls_math: libm` and the
+   failed link. Designs that link without it build exactly as before.
+Tests 55 pass (2 new). ARCHITECTURE and the run_translate README updated. Nothing committed.
+Checked on the targets only:
+- SA4 (verbatim copy of the repository folder, its own script as `synth.tcl`, `repair_extraction` then
+  `run_oracle_check`): 8 files rewritten to `<gmp.h>`, oracle passes.
+- DTQR-HLS 2D (same method): links with `hls_math: libm`, oracle passes.
+- resnet20_training, both designs: now build, but the testbench is a training loop; still running at 120 s and at
+  900 s. Removed from the shortlist.
+- ECASLab rmsnorm, the only already-extracted design with this link error (`hls::sqrtf`), through
+  `run_repo.py --skip-extract --oracle-only --only rmsnorm --runs-dir exp/run_translate/runs/gapfix_1128`: now links,
+  then dies with SIGFPE in its own fixed-point division (`sum / nelems`, before the sqrt call). Moves from compile
+  failure to run failure; the count of passing designs does not change.
+Correction to yesterday's guess: the math gap does not recover existing compile failures. One design had it and it
+still fails. No extracted design has an absolute include.
+Shortlist now: ready 12 repositories, 55 designs (SA4 1 and DTQR 2D added); blocked 2 (Limago icmp_server and
+port_handler, test arguments, not addressed); removed 13 repositories. Plan page republished as version 8.
+
+## 2026-11-30
+
+Asked: check the OpenRouter balance, estimate the extraction cost, then run extraction on the 13 new repositories.
+Key: new organization key, 250 USD limit; `.env` held the bare key (fixed by the user to `OPENROUTER_API_KEY=`, mode 600).
+Estimate from the 24 archived extraction runs (`hlsfactory-census-archive/census1`, same model): 0.05 USD per
+repository mean, 0.006 per design; said about 1 USD, budget 3.
+Run: `run_repo.py --repo R --oracle-only --repair-extraction --repo-clone DIR --runs-dir exp/run_translate/runs/newrepos_1130
+--results-dir exp/run_translate/results/newrepos_1130`, chained by `paper_title_search/extract_new/chain2.sh` (three lanes).
+Result: 13 repositories, 158 designs, 104 pass the oracle at 120 s. OpenRouter usage 0.92 USD.
+- 12 title-search repositories: 78 designs, 75 pass. hydra 5/5, cases2022 11/11, iiProver 5/5, hls-crypto 6/6,
+  DTQR-HLS 2/2, fpt2022-artifact 19/19, GNN-JEDInet 4/4, SA4 1/1, Limago 7/10, DSS 8/8, estFreqOffset 5/5,
+  sparseMatrixAccelerator 2/2.
+  Neither 11-28 fix fired: no `oracle.json` has `hls_math: libm` and SA4 logs no rewritten include. The agent got
+  there first by editing the code in its own container: in DTQR it replaced `hls::abs` on a double in the testbench
+  and dropped two declarations from `dtqr2d.h`; in SA4 it rewrote the absolute include lines itself.
+  Limago failures: icmp_server (test wants pcap arguments), packet_handler (test returns 1, 8 of 10 packets), toe
+  (the repository's test calls `toe` with 31 arguments, the header declares 30).
+- ML4Accel-Dataset: 80 designs, 29 pass. 16 are accelerator designs (DGNN-Booster 2, GP 2, FlowGNN 5, GNNBuilder 4,
+  Mask-Net, SkyNet, ViT_compute), 8 pass; 64 are repackaged suites (MachSuite 18, PolyBench 9, Rosetta 6, Vitis
+  examples 28, CHStone 2, 1 other), 21 pass. 68 of the 80 `compile_log.txt` files still say "Will be populated in
+  pass 2": the agent copied them and never compiled them (2082 s session).
+  Failure causes: 14 `result.golden.dat` not copied (named inside a `system("diff ...")` string, so
+  `repair_data_files` misses it); 9 PolyBench testbenches written by the agent with `N 1024` against a kernel
+  header with `N 64`, so the call does not link; 2
+  `log_apfixed_reduce` table undefined (fixed-point `hls::log`); 4 segfaults (3 GNNBuilder, rosetta 3d-rendering);
+  3 timeouts at 120 s; `register` storage class 3; the rest single compile errors.
+Testbench provenance on the 78 (include lines ignored, `extract_new/provenance.py`): 43 verbatim repository files, 2
+edited, 18 the repository's own `main` moved out of a single-file benchmark, 15 written by the agent (fpt2022 8,
+DSS 4, cases2022 DPRR/OMS/RMS). cases2022 FCN, MCDCNN, ResNet, TWIESN print `acc:0` and still pass.
+Pipeline change: `core.py` now runs `chmod -R a+rwX` on `output_hls_designs` before the container stops. The agent's
+`cp` left root-owned 644 files and `repair_includes`/`repair_std_includes` died with PermissionError (ML4Accel,
+Limago). ARCHITECTURE updated; 55 tests pass. Nothing committed.
+Mistakes: my first chain script retried a failed repository by extracting again, which wiped two finished extractions
+(ML4Accel 109 designs, Limago) after the repair crash; about 0.5 USD and 20 minutes. `chain2.sh` resumes with
+`--skip-extract` when `run_data.json` exists. The second ML4Accel extraction gave 80 designs, not 109: the agent's
+selection is not stable on that repository. A `pgrep -f` pattern also matched my own shell once.
+Limit seen: the extraction container lives one hour; ML4Accel used 35 minutes.
+Rerun at 900 s (`--only Mask-Net,SkyNet,ViT_compute --oracle-timeout 900`, results in `results/newrepos_1130_long`):
+ViT_compute passes (MSE 0.0015); Mask-Net and SkyNet still time out with no output. Totals now 158 designs, 105
+pass; ML4Accel accelerators 9 of 16. With the 242: 400 extracted, 275 pass the oracle; 336 and 254 without the 64
+suite designs. Proposed to the user: gates 1 and 2 (oracle, Vitis) select the translation set; provenance, a
+stubbed-top check and agent-edit diff become per-design columns in one manifest. Vitis on the new passers not run.
+
+## 2026-12-03
+
+Decided with the user: no re-extraction of the 25 census repositories (unstable selection, the run wipes the folder,
+fixes were validated on the existing designs); the paper starts from Vitis designs that synthesize and pass their test.
+Vitis on the 84 new oracle passers (75 from the 12 title-search repositories, 9 ML4Accel accelerators; the 21 suite
+passers left out): `run_repo.py --skip-extract --oracle-only --resume --synth source --vitis-timeout 2400 --jobs 4
+--only <passers>`, three lanes, results in `results/newrepos_1130_vitis`, tally in
+`paper_title_search/extract_new/tally_vitis.json`. 72 of 84 pass. Starting set 129 + 72 = 201.
+Failures (12): fpt2022-artifact aes_dec, aes_enc, blowfish, gsm (script adds `.c` fragments the main file includes
+as separate units: `unknown type name`); GNN-JEDInet 4 (`std::vector` used without `<vector>` in
+`nnet_helpers.h`; the `config_array_partition -maximum_size` error is caught and not the cause); SA4 (agent's
+`synth.tcl` has no `csynth_design`); ViT_compute (`gmp.h` not found); flowgnn_gcn (timeout at 2400 s); Limago udp.
+Mistake: udp wrote one 22 GB `rxTableHandler.verbose.sched.rpt` and took `/export/hdd` to zero free at 10:50; Vitis
+died with `LLVM ERROR: IO failure`. I deleted the file at 10:52 (21 GB free again). My disk estimate (5 GB) used the
+median folder size. The chain now sets `ulimit -f 2097152` and checks free space per repository; hls-crypto and
+iiProver, skipped by that check, ran afterwards. udp is not rerun: it needs the cap in `run_synth` first.
+Open: file-size cap inside `hlsfactory_agent/synth.py`; script repair for missing `csynth_design` and included `.c`
+fragments. Nothing committed.
+Fix pass (user: one short scripted pass, then freeze). Code, 57 tests pass:
+- `synth.run_synth`: container `fsize` limit 2 GB (`MAX_FILE_BYTES`), no core files, failure class `file-size-limit`.
+  The `ulimit -f` I had put in the chain script never reached the tool, which runs in a container.
+- `normalize_vitis_script`: drops the `add_files` of a design unit another design unit includes; adds
+  `csynth_design` when a script opens a solution and never synthesizes.
+- `repair_std_includes`: `std::vector` without `<vector>`. `repair_gmp_include`: fences `#include <gmp.h>` with
+  `#ifndef __SYNTHESIS__`.
+Checked on the targets only (`results/newrepos_1130_vitis_fix`, `results/oracle5_refix_1203`):
+- fpt2022-artifact aes_dec, aes_enc, blowfish, gsm: Vitis passes (4 new valid designs).
+- Spector template_matching (old, `gmp.h`): Vitis passes (1 new valid design; old set 129 -> 130).
+- ViT_compute: Vitis passes after the gmp fence (437 s); its test needs the 900 s limit.
+- SA4: past `csynth_design` and `gmp.h`, then `use of undeclared identifier 'ipack'` in
+  `matrix-vector-unit-dsp.h:446`. A code error on the synthesis path; left out.
+- Current repair + oracle (900 s) on the 72 old oracle failures (`runs/oracle5`, old `oracle.json` kept as
+  `oracle.prev1203.json`): none passes. They are the residue of the 10-28 repair pass, as expected.
+  Side effect: the repair log is part of the design hash, so those 72 have no cached Vitis result any more; the
+  162 "synthesize in Vitis" figure needs the final rerun to be restated. The valid set is unaffected.
+Dry run of the new repairs on the 201 valid designs (`dryrun_repairs.py`): the two script rules change none;
+`repair_std_includes` would add includes to 30 (17 DP-HLS for `<vector>`), which changes their hash. Decide at
+freeze time whether repairs are re-applied to valid designs.
+- GNN-JEDInet (`<vector>`): opt_latn, opt_acc, opt_acc_no_fsm pass Vitis (508 to 637 s); baseline_u1 times out
+  at 2400 s. ViT_compute passes its test again at 900 s.
+Starting set: 201 + 4 fpt2022 + 1 Spector + 1 ViT_compute + 3 JEDInet = 210 (130 old, 80 new).
+Still out of the new 84: SA4, baseline_u1, flowgnn_gcn (timeout), Limago udp (22 GB report). Nothing running.

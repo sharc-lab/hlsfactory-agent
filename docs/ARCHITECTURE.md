@@ -25,21 +25,36 @@ With `--require-source-synth`, a design whose Vitis synthesis did not pass is no
 - An agent (Pi, via OpenRouter) in the `hlsfactory-agent` container pulls standalone Vitis designs out of a
   GitHub repo. Vitis-only; the upstream HLSFactory-Agent project.
 - Output: one folder per design with sources, `testbench.cpp`, data files, `synth.tcl`.
+- Permissions: the agent runs as root in the container and its `cp` leaves root-owned 644 files. Before the
+  container stops `core.py` runs `chmod -R a+rwX` on `output_hls_designs`, so the host-side repair pass can edit
+  the designs in place. The container lives one hour (`sleep 1h`); an extraction that runs longer is lost.
 - Top repair: before anything else both drivers call `translate.repair_top`. When `set_top` names a function
   that is not defined (extraction writes the folder name), and exactly one DUT function is called from the
   testbench, `set_top` is rewritten to it.
 - Script repair: `translate.normalize_vitis_script` then sets the Tcl variables the script uses but never
   defines (to the design name), adds `-I[pwd]/<dir>` for each folder that resolves an otherwise unresolvable
   quoted include (plus `-DHLSLIB_SYNTHESIS` when the design carries hlslib), and drops options 2024.1 removed.
+  It also removes the `add_files` line of a design unit another design unit already `#include`s (CHStone's
+  `#include "aes_key.c"`: compiled alone it has none of its includer's types; the oracle drops the same files),
+  and adds `csynth_design` before `exit` when a script opens a solution and never synthesizes (SA4).
 - Extraction repair (`hlsfactory_agent/extraction_repair.py`, `run_repo.py --repair-extraction --repo-clone DIR`,
   log in `<design>/extraction_repair.json`), in place on the design before the oracle: `repair_includes` points a
   quoted include that escapes the folder (`../../include/x.h`) at the copy the extraction placed next to the
   includer, else recovers the file from a clone of the repository (by path suffix; several hits resolved by
   content, then the design name in the path); `repair_data_files` recovers data files named in string literals
   the same way (a leading `/` joins the design's `DATA_DIR` define). Tool and system headers are left alone.
+- Absolute includes (`repair_includes`): an include naming a path on the author's machine, quoted or in angle
+  brackets (`"/tools/Xilinx/Vitis_HLS/2020.2/include/gmp.h"`, SA4), is always rewritten, since it resolves
+  differently on every host: to the design's own copy of that file name, else `<tail>` for the longest path tail
+  a tool or system include directory holds (`<gmp.h>`, `<etc/ap_private.h>`), else a copy recovered from the
+  clone next to the includer; otherwise it is logged as unresolved.
 - Standard includes (`extraction_repair.repair_std_includes`): a file using `uintN_t`, `INT_MAX`-style limits or
-  `std::stringstream` without the header gets `<stdint.h>`, `<limits.h>` or `<sstream>` prepended; the original
+  `std::stringstream` or `std::vector` without the header gets `<stdint.h>`, `<limits.h>`, `<sstream>` or `<vector>`
+  prepended; the original
   had them transitively, Vitis compiles each unit alone (BitBlender MurmurHash3.h, ThunderGP l2.h).
+- `gmp.h` (`extraction_repair.repair_gmp_include`): `#include <gmp.h>` before `ap_int.h` is an old co-simulation
+  workaround and Vitis 2024.1 keeps the header off the synthesis include path, so the include is fenced with
+  `#ifndef __SYNTHESIS__`; the C build is unchanged (SA4, ViT_compute, Spector template_matching).
 - `ap_cint.h` (`extraction_repair.repair_ap_cint`): Vitis 2024.1 dropped the C integer types, so a design
   including it gets the harness stand-in next to its sources and its `.c` units become `.cpp` (in `synth.tcl`
   and includes too), as the oracle already compiled them (CLINK).
@@ -51,6 +66,12 @@ With `--require-source-synth`, a design whose Vitis synthesis did not pass is no
   is every top-level source. When separate compilation fails on duplicate symbols the units are built once more
   as one translation unit, testbench last (`build_mode: unity`). `ap_cint.h` (retired C types) has a stand-in
   in `vitis_hls_include/`.
+- Float `hls::` math (`translate.run_oracle_check`): `hls_math.h` only declares the float and double functions
+  (`hls::sqrtf`, `hls::log2`, `hls::abs`); Vitis links its simulation library for them, the oracle has none. When
+  the link fails on an undefined `hls::` symbol the build is repeated with the harness file
+  `vitis_hls_include/oracle_hls_math.cpp` (libm behind the same names, checked against the header's declarations
+  because it includes `hls_math.h`), and `oracle.json` records `hls_math: libm` and the failed link. The
+  translated testbench uses libm for these calls as well. Designs that link without it are built exactly as before.
 - Fixed seed (`translate.seed_random_sources`): the oracle's copy and the agent's `input_design` copy both get
   `std::random_device` and `srand(time(..))` replaced by `FIXED_SEED`, so an original that draws random inputs
   (DP-HLS) prints the same lines as its translation; the extracted design itself is untouched (`oracle.json`
@@ -236,13 +257,19 @@ Fence (DUT diffed against `prepass_design`):
   or the line itself is a residue trigger (comment, forbidden pattern, non-literal pragma argument, float math,
   vendor method). A replace that maps line for line is judged per line.
 - Testbench code is not fenced: `testbench.cpp` and every header only it reaches through quoted includes
-  (`translate.testbench_files`). The same set is exempt from the DUT-only rules, in the checks and the pre-pass.
+  (`translate.testbench_files`). The DUT-only rules apply to the kernel sources and the headers they reach
+  (`translate.dut_files`), in the checks and the pre-pass; a shipped library file nothing includes (fpgaconvnet's
+  hlslib OpenCL host code) gets only the dialect rules. A whole-program target narrows the set further with
+  `TargetSpec.dut_scope`, a regex the file must match (Altera: `SYCL_EXTERNAL`, an `[[intel::` attribute, a pipe
+  read/write), since a host-only helper a kernel header drags in is legal there and the tool rejects any real use
+  from device code itself.
 - Before the agent runs, every pre-pass source is compiled in the container and each line the compiler rejects
   is added to the residue, so the fence never blocks a fix the pre-pass itself made necessary.
 - Insertions are free.
 
 ## 7. Container checks — `translate.run_container_checks`
-- Compile each file (clang, `-std=c++17`).
+- Compile each file (clang, `-std=c++17`; a target the host clang cannot compile names its own compiler in
+  `TargetSpec.check_commands`, mounted into the agent's container: Altera's `ahls`, the testbench built in emulation mode).
 - Build and run the testbench with a timeout.
 - Compare its output line by line with the original design's testbench output.
 - Printed numbers within a 1e-4 relative/absolute tolerance count as matching and are reported separately
@@ -260,7 +287,13 @@ Running the tool (`run_synth_cached`):
   - Dynamatic is the exception: it only ships as a from-source build, so `ToolInstallation.image` names its
     own image (`DYNAMATIC_IMAGE`, default `hlsfactory/dynamatic:latest`, tree at `/opt/dynamatic`) and
     `run_synth` runs there instead of in `hlsfactory-agent`;
+  - Altera HLS IP Gen (`ALTERA_HLS_PATH`, default the lab's `/tools/software/altera/hls/2026.1_beta`): its
+    `altera_hls` tree at `/altera_hls` and the Quartus link at `/altera`, where the vendor's own Apptainer image binds
+    them, with the environment `aclsycl/fpgavars.sh` exports (`ahls` by absolute path, a login shell resets PATH);
   - licenses passed as environment.
+- File-size limit: the container runs with `fsize` capped at `MAX_FILE_BYTES` (2 GB) and no core files. Vitis wrote
+  one 22 GB `verbose.sched.rpt` for Limago `udp` and filled the shared volume; such a run now dies at the limit
+  and is reported as `file-size-limit`.
 - The work dir is mounted at `/work`; the process is owned by the calling user.
 - The agent never shares this container; `run.py --agent-tools` (off by default) is the only way a tool reaches
   the agent.
@@ -319,14 +352,14 @@ Recovery (`run_synth_degraded`, `run.py --degrade N`, default 2 rounds):
   attempt), synthesis and recovery counts.
 
 ## Targets
-| | Catapult | XLS (xlscc) | Bambu (PandA) | Dynamatic (EPFL) |
-|---|---|---|---|---|
-| spec | `targets/catapult.py` | `targets/xlscc.py` | `targets/bambu.py` | `targets/dynamatic.py` |
-| tool on chao-srv1 | Catapult Prime 2026.2, license `1717@ece-winlic` | xlscc not built (needs Bazel from source) | Bambu 2024.10 AppImage, extracted under `/export/hdd/scratch/tshukla31/tools` | built into the image `hlsfactory/dynamatic` (`docker_images/Dockerfile.dynamatic`, `main` of 2026-10-25, prebuilt LLVM, CBC solver, GHDL) |
-| stages exercised | 0-8 | 0-7 | 0-8 (no directives) | 0-8 (no directives, no fence: the pre-pass output is still C++) |
-| driver | `run.tcl` | `run_xlscc.sh` | `run_bambu.sh` (`--top-fname`, `--generate-interface=INFER`, `-lm`) | `run_dynamatic.dyn` (`set-src /work/<top>.c`, `compile --buffer-algorithm fpga20 --milp-solver cbc`, `write-hdl --hdl vhdl`, `simulate --simulator ghdl`) |
-| PASS means | `rtl.rpt` written | not run | `<top>.v` written; area/DSP/FF from the log, no latency (no simulation) | `out/hdl/<top>.vhd` written and the GHDL C/RTL co-simulation matches; latency = simulated cycles |
-| recovery | relax II, unpipeline, block/interleave | none | `--generate-interface=INFER` -> `MINIMAL` after `unexpected pattern` | `on-merges` buffering after a profiling or MILP failure; `compile --disable-lsq` when the log names the LSQ |
+| | Catapult | XLS (xlscc) | Bambu (PandA) | Dynamatic (EPFL) | Altera HLS IP Gen |
+|---|---|---|---|---|---|
+| spec | `targets/catapult.py` | `targets/xlscc.py` | `targets/bambu.py` | `targets/dynamatic.py` | `targets/altera.py` |
+| tool on chao-srv1 | Catapult Prime 2026.2, license `1717@ece-winlic` | xlscc not built (needs Bazel from source) | Bambu 2026.11 AppImage (2024.10 kept beside it, `BAMBU_APPDIR` selects), extracted under `/export/hdd/scratch/tshukla31/tools` | built into the image `hlsfactory/dynamatic` (`docker_images/Dockerfile.dynamatic`, `main` of 2026-10-25, prebuilt LLVM, CBC solver, GHDL) | HLS IP Gen 2026.1 beta (SYCL, `ahls`) from the shared `/tools/software/altera/hls/2026.1_beta`; Quartus 26.1 linked, not needed for the report stage |
+| stages exercised | 0-8 | 0-7 | 0-8 (no directives) | 0-8 (no directives, no fence: the pre-pass output is still C++) | 0-8 (no directives, no fence: the agent restructures to a kernel functor; checks and testbench through `ahls` emulation) |
+| driver | `run.tcl` | `run_xlscc.sh` | `run_bambu.sh` (`--top-fname`, `--generate-interface=INFER`, `-lm`) | `run_dynamatic.dyn` (`set-src /work/<top>.c`, `compile --buffer-algorithm fpga20 --milp-solver cbc`, `write-hdl --hdl vhdl`, `simulate --simulator ghdl`) | `run_altera.sh` (`ahls -DFPGA_HARDWARE -Xshardware -fsycl-link=early -Xstarget=Agilex7 -Xsclock=100MHz` on every .cpp, testbench included) |
+| PASS means | `rtl.rpt` written | not run | `<top>.v` written; area/DSP/FF from the log, no latency (no simulation) | `out/hdl/<top>.vhd` written and the GHDL C/RTL co-simulation matches; latency = simulated cycles | the RTL IP written (`design.prj/*.sv`, the early-link step emits it; Quartus never runs, the same point Catapult stops at) and `design.prj/reports/resources/json/summary.ndjson`; ALUT/FF/RAM/DSP/MLAB estimates and the largest loop II, no latency |
+| recovery | relax II, unpipeline, block/interleave | none | `--generate-interface=INFER` -> `MINIMAL` after `unexpected pattern` | `on-merges` buffering after a profiling or MILP failure; `compile --disable-lsq` when the log names the LSQ | `drop_ii:<file>:<line>` removes the `initiation_interval` attribute on a loop whose requested II is a compile error |
 
 Dynamatic is plain C with one file: the kernel `<top>.c` holds `main()`, which calls the kernel through
 `CALL_KERNEL` so the tool can dump co-simulation inputs (the harness's host stand-in for
@@ -346,3 +379,16 @@ widths, `#pragma clang loop unroll_count(n)`, `#pragma DYN array_partition`) com
 pre-pass (`blocking_types`). `TargetSpec.extra_checks` holds target-specific static checks; Dynamatic's requires exactly
 one `CALL_KERNEL`, naming the function the kernel file is named after, since the co-simulation records a single
 transaction (lstm_n called it three times and failed only after a full synthesis).
+
+Altera HLS IP Gen is SYCL (the oneAPI FPGA flow repackaged; the C++ `i++` compiler is discontinued). The
+pre-pass swaps headers and types to the SYCL `ac_types` (`<sycl/ext/altera/ac_types/ac_int.hpp>`, same
+template arguments as Catapult's), moves `PIPELINE II=n` to `[[intel::initiation_interval(n)]]` and `UNROLL` to
+`#pragma unroll [n]` before the loop (a label moves to its own line), and leaves `hls::stream` as residue. The agent
+keeps the top function (array parameters become pointers, `SYCL_EXTERNAL` so the kernel may call it across
+files), adds a functor `<Top>Kernel` with one member per parameter and
+`[[intel::kernel_args_restrict]] void operator()() const` (without the attribute the pointer ports alias and every
+II=1 loop fails), and changes the testbench only where it allocates (`hls_alloc<T>(N)`, USM) and calls the top
+(`HLS_RUN(<Top>Kernel, args...)`); both come from the harness's `altera_include/hls_sycl_tb.hpp`, also written into
+the synthesis dir. Streams become file-scope pipes by hand; `DATAFLOW` is lossy (one sequential kernel);
+`hls::vector` is blocked. `check_kernel_submission` requires the functor and a submission in `testbench.cpp`. A
+requested II the scheduler cannot meet is a compile error, not a warning: the recovery step drops that attribute.

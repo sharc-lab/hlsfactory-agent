@@ -59,3 +59,17 @@ def test_repair_data_files_prefers_design_name(tmp_path):
     log = repair_data_files(d, CloneIndex(_clone(tmp_path)))
     assert (d / "data" / "input.dat").read_text(encoding="utf-8") == "1\n"
     assert "ambiguous" in log["copied"]["data/input.dat"] and log["missing"] == ["golden.txt"]
+
+
+def test_repair_includes_absolute_paths(tmp_path):
+    d = tmp_path / "design"
+    (d / "inc").mkdir(parents=True)
+    (d / "inc" / "local.h").write_text("// here\n", encoding="utf-8")
+    (d / "k.cpp").write_text(
+        '#include "/tools/Xilinx/Vitis_HLS/2020.2/include/gmp.h"\n#include </opt/x/include/etc/ap_private.h>\n'
+        '#include "/home/a/proj/src/local.h"\n#include "C:\\work\\lib\\deeper.hpp"\n#include "/home/a/none_such.h"\n', encoding="utf-8")
+    log = repair_includes(d, CloneIndex(_clone(tmp_path)))
+    text = (d / "k.cpp").read_text(encoding="utf-8")
+    assert "#include <gmp.h>" in text and "#include <etc/ap_private.h>" in text
+    assert '#include "inc/local.h"' in text and '#include "deeper.hpp"' in text
+    assert log["copied"] == {"deeper.hpp": "src/utils/deeper.hpp"} and log["unresolved"] == ["k.cpp: /home/a/none_such.h"]

@@ -47,6 +47,9 @@ class TargetSpec:
     directive_rules: dict[str, str] = field(default_factory=dict)
     # forbidden in the DUT only; the testbench is compiled, never synthesized
     dut_forbidden_patterns: tuple[str, ...] = field(default_factory=tuple)
+    # regex a file in the DUT's include closure must match for the DUT-only rules to apply to it (empty: every
+    # file in the closure); a whole-program target names its device-code markers here
+    dut_scope: str = ""
     # (regex a DUT file may use, include line it then needs): the pre-pass inserts it, the check enforces it
     required_includes: tuple[tuple[str, str], ...] = field(default_factory=tuple)
     blocking_types: tuple[str, ...] = field(default_factory=tuple)
@@ -60,6 +63,9 @@ class TargetSpec:
     # False when the pre-pass output is not yet legal for the target (a different language): the agent's edits are
     # not fenced to the residue list
     fence: bool = True
+    # (syntax check, testbench build) compiler prefixes when the host clang cannot compile the target's language
+    # (SYCL): the target's install is then mounted into the agent's container as well
+    check_commands: tuple[str, str] | None = None
     # synthesis gate: runs in a fresh container with the tool named by `tool` bind-mounted read-only
     # (hlsfactory_agent.tools); `$NAME` in synth_command expands from the tool's and synth_env's variables
     tool: str = ""

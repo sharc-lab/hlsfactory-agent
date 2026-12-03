@@ -14,6 +14,8 @@ from hlsfactory_agent.tools import installation
 
 DOCKER_IMAGE_NAME = "hlsfactory-agent"
 CONTAINER_WORK = "/work"
+# no single file a tool writes may pass this: Vitis wrote a 22 GB verbose.sched.rpt for one design and filled the shared volume
+MAX_FILE_BYTES = 2 * 1024**3
 
 
 def _expand(arg: str, env: dict[str, str]) -> str:
@@ -42,6 +44,7 @@ def run_synth(target: TargetSpec, dir_run: Path, image: str = DOCKER_IMAGE_NAME)
         environment=env,
         user=f"{os.getuid()}:{os.getgid()}",
         working_dir=CONTAINER_WORK,
+        ulimits=[docker.types.Ulimit(name="fsize", soft=MAX_FILE_BYTES, hard=MAX_FILE_BYTES), docker.types.Ulimit(name="core", soft=0, hard=0)],
         detach=True,
     )
     try:
@@ -63,6 +66,8 @@ def run_synth(target: TargetSpec, dir_run: Path, image: str = DOCKER_IMAGE_NAME)
         except Exception:
             pass
     result = target.parse_report(dir_run)
+    if result.status != "PASS" and any(p.is_file() and p.stat().st_size >= MAX_FILE_BYTES for p in dir_run.rglob("*")):
+        result = SynthResult("FAILED", first_error=f"a tool output reached the {MAX_FILE_BYTES >> 30} GB file limit", failure_class="file-size-limit")
     if result.status == "PASS" and target.synth_success_marker and not any(dir_run.glob(target.synth_success_marker)):
         result = SynthResult("FAILED", first_error=f"missing {target.synth_success_marker}", failure_class="no-output")
     (dir_run / "synth_result.json").write_text(json.dumps(asdict(result)), encoding="utf-8")

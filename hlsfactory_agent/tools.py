@@ -10,9 +10,12 @@ DEFAULT_MGC_HOME = "/tools/software/siemens/catapult/latest/Mgc_home"
 DEFAULT_MGC_LICENSE = "1717@ece-winlic.ece.gatech.edu"
 DEFAULT_VITIS_HLS = "/tools/software/xilinx/ARCHIVE/Vitis_HLS/2024.1"
 DEFAULT_XILINX_LICENSE = "2100@ece-winlic.ece.gatech.edu"
-DEFAULT_BAMBU_APPDIR = "/export/hdd/scratch/tshukla31/tools/bambu-2024.10"
+DEFAULT_BAMBU_APPDIR = "/export/hdd/scratch/tshukla31/tools/bambu-2026.11"  # 2024.10 sits beside it (BAMBU_APPDIR selects)
 DEFAULT_DYNAMATIC_IMAGE = "hlsfactory/dynamatic:latest"  # docker_images/build_dynamatic.sh
 DYNAMATIC_ROOT = "/opt/dynamatic"  # where the image keeps the built tree (symlink in Dockerfile.dynamatic)
+DEFAULT_ALTERA_HLS = "/tools/software/altera/hls/2026.1_beta"  # HLS IP Gen beta: altera_hls/aclsycl beside an `altera` Quartus link
+ALTERA_HLS_MOUNT = "/altera_hls"  # where the vendor's own Apptainer image binds the install, so its fpgavars.sh paths hold
+AHLS = f"{ALTERA_HLS_MOUNT}/aclsycl/bin/ahls"  # absolute: a login shell resets PATH
 
 
 @dataclass(frozen=True)
@@ -79,7 +82,29 @@ def dynamatic_installation(image: str | None = None) -> ToolInstallation | None:
     return ToolInstallation({}, {"DYNAMATIC": DYNAMATIC_ROOT, "PATH": f"{DYNAMATIC_ROOT}/bin:/usr/local/bin:/usr/bin:/bin"}, image=name)
 
 
-RESOLVERS = {"catapult": catapult_installation, "vitis": vitis_installation, "bambu": bambu_installation, "dynamatic": dynamatic_installation}
+def altera_installation(root: str | Path | None = None) -> ToolInstallation | None:
+    """HLS IP Gen unpacks to `altera_hls/aclsycl` (the `ahls` compiler, SYCL headers, emulation runtime) beside an
+    `altera` link to a Quartus tree; both are mounted read-only where the vendor's container puts them and the
+    environment is what `aclsycl/fpgavars.sh` exports. Emulation and the early-link report need no licence."""
+    root = Path(root or os.environ.get("ALTERA_HLS_PATH", DEFAULT_ALTERA_HLS)).resolve()
+    hls = root / "altera_hls"
+    if not (hls / "aclsycl" / "bin" / "ahls").is_file():
+        return None
+    sdk = f"{ALTERA_HLS_MOUNT}/aclsycl"
+    volumes = _ro(hls, ALTERA_HLS_MOUNT)
+    if (root / "altera").is_dir():
+        volumes.update(_ro((root / "altera").resolve(), "/altera"))
+    return ToolInstallation(
+        volumes,
+        {"ALTERA_HLS_ROOT": sdk, "INTELFPGAOCLSDKROOT": sdk, "CPATH": f"{sdk}/include",
+         "LD_LIBRARY_PATH": f"{sdk}/host/linux64/lib", "OCL_ICD_FILENAMES": "libintelocl_emu.so:libalteracl.so",
+         "ACL_BOARD_VENDOR_PATH": "/opt/Intel/OpenCLFPGA/oneAPI/Boards",
+         "PATH": f"{sdk}/bin:/usr/local/bin:/usr/bin:/bin"},
+    )
+
+
+RESOLVERS = {"catapult": catapult_installation, "vitis": vitis_installation, "bambu": bambu_installation,
+             "dynamatic": dynamatic_installation, "altera": altera_installation}
 
 
 def installation(tool: str) -> ToolInstallation | None:
