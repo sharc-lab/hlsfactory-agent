@@ -108,5 +108,17 @@
     "matched": true,
     "matched_by": "title",
     "ambiguous": false
+  },
+  "usage": {
+    "input": 50618,
+    "output": 4345,
+    "cacheRead": 546048,
+    "cacheWrite": 0,
+    "total_tokens": 601011,
+    "llm_calls": 16,
+    "pi_cost_usd": 0.009832,
+    "cost_usd": 0.046526,
+    "cost_source": "openrouter",
+    "billed_lookups_failed": 0
   }
 }

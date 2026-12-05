@@ -47,8 +47,33 @@ def _calls(run_dir: Path) -> tuple[Counter, int]:
     return by_cat, exa
 
 
+def _cost(r: dict) -> str:
+    u = r.get("usage")
+    return f"{u['cost_usd']:.4f}" if u else ""
+
+
 def _evidence(repo: dict, n: int = 3) -> str:
     return "; ".join(e["type"] for e in repo.get("evidence", [])[:n])
+
+
+def _llm_usage(w, results: list[dict], u: dict, exa_usd: float) -> None:
+    """LLM tokens and cost (from pi's session files), plus a per-paper cost projection."""
+    n = u.get("papers_with_usage", 0)
+    if not n:
+        w("LLM token cost: no pi session data in this run.\n")
+        return
+    costs = sorted(r["usage"]["cost_usd"] for r in results if r.get("usage"))
+    src = {"openrouter": "billed by OpenRouter",
+           "pi_estimate": "pi's estimate, about 2x low; rerun with OPENROUTER_API_KEY for billed cost",
+           }.get(u.get("cost_source"), f"{u.get('cost_source')}: billed where looked up, else pi's estimate")
+    w(f"LLM ({src}): ${u['cost_usd']:.2f} for {n} papers, "
+      f"{u['llm_calls']} model calls, {u['total_tokens']:,} tokens "
+      f"(input {u['input']:,}, cached input {u['cacheRead']:,}, output {u['output']:,}).  ")  # fmt: skip
+    w(f"Per paper: mean ${u['cost_usd'] / n:.4f}, median ${costs[len(costs) // 2]:.4f}, "
+      f"max ${costs[-1]:.4f}.  ")  # fmt: skip
+    per_paper = (u["cost_usd"] + exa_usd) / n
+    w(f"LLM + Exa per paper: ${per_paper:.4f}, i.e. about ${per_paper * 1000:.2f} per 1,000 papers "
+      f"(Exa cache hits make later papers cheaper).\n")  # fmt: skip
 
 
 def build_report(run_dir: Path, results: list[dict], stats: dict) -> Path:
@@ -115,21 +140,22 @@ def build_report(run_dir: Path, results: list[dict], stats: dict) -> Path:
         w("")
 
     w("## All papers\n")
-    w("| group | paper | outcome | repos (outcome) | problems | |")
-    w("|---|---|---|---|---|---|")
+    w("| group | paper | outcome | repos (outcome) | problems | LLM $ | |")
+    w("|---|---|---|---|---|---|---|")
     for r in sorted(results, key=lambda r: (_group(r), r["paper_id"])):
         repos = ", ".join(f"{x['repo_id']} ({x['outcome']}{', handoff' if x.get('handoff') else ''})"
                           for x in r.get("repos", []))  # fmt: skip
         w(f"| {_group(r)} | {_cell(titles[r['paper_id']], 70)} | {r.get('outcome') or r['status']} | "
-          f"{_cell(repos)} | {len(r.get('problems', [])) or ''} | {_transcript(run_dir, r['paper_id'])} |")  # fmt: skip
+          f"{_cell(repos)} | {len(r.get('problems', [])) or ''} | {_cost(r)} | "
+          f"{_transcript(run_dir, r['paper_id'])} |")  # fmt: skip
     w("")
 
     by_cat, exa = _calls(run_dir)
-    w("## API usage\n")
+    w("## API usage and cost\n")
     if by_cat:
         w("Proxy calls: " + ", ".join(f"{k} {v}" for k, v in sorted(by_cat.items())) + ".  ")
         w(f"Exa queries billed (not cached): {exa}, about ${exa * EXA_COST_PER_QUERY:.2f}.  ")
-    w("LLM token cost is not tracked yet (see OpenRouter usage).\n")
+    _llm_usage(w, results, stats.get("llm_usage") or {}, exa * EXA_COST_PER_QUERY)
 
     w("## Files in this folder\n")
     w("- `summary.csv`: one row per paper. `handoff.csv` / `handoff_repos.txt`: repos for HLSFactory.")

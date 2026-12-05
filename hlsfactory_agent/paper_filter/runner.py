@@ -15,6 +15,7 @@ from hlsfactory_agent.paper_filter.extract import run_prepass
 from hlsfactory_agent.paper_filter.manifest import PaperMeta
 from hlsfactory_agent.paper_filter.postprocess import finalize
 from hlsfactory_agent.paper_filter.prompt import build_agent_prompt
+from hlsfactory_agent.paper_filter.usage import session_usage
 from hlsfactory_agent.paper_filter.workfolder import prepare_work_folder
 
 CONTAINER_RUN_AREA = "/workspace/run_area"
@@ -158,6 +159,8 @@ def run_one(meta: PaperMeta, cfg: RunConfig, dir_runs: Path, snapshot: dict) -> 
             final = finalize(raw, meta.paper_id, meta.title, doc.pages, prepass, snapshot)
             if status != "ok":
                 final["problems"].append(f"agent {status}: {detail}; used result.json anyway")
+        # LLM tokens and cost, also for failed runs (they still cost money)
+        final["usage"] = session_usage(run_area / ".pi" / "sessions", cfg.api_key)
     final["meta"] = {k: v for k, v in meta.to_json().items() if k != "pdf"}
     (dir_papers_out / f"{meta.paper_id}.json").write_text(json.dumps(final, indent=2))
     return final

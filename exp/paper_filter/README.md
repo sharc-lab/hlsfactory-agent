@@ -60,12 +60,12 @@ Tests: `PYTHONPATH=. .venv/bin/python -m pytest -q tests`
 
 | File | What it is |
 |---|---|
-| `report.md` | **Start here.** Results by group, handoff list with evidence, review list, every paper with a link to its agent transcript, API usage. |
+| `report.md` | **Start here.** Results by group, handoff list with evidence, review list, every paper with a link to its agent transcript and LLM cost, API usage and cost. |
 | `handoff_repos.txt` | `owner/name` per line, for `repo_urls` in `exp/run_base/run.py`. |
 | `handoff.csv` | The same repos with provenance, confidence, HLS dialects, flags and source paper(s). |
 | `review_list.csv` | Repos that need a human look, with the reason and the evidence quotes. |
-| `summary.csv` | One row per paper. |
-| `stats.json` | Counts per status and outcome, per group. |
+| `summary.csv` | One row per paper (incl. `llm_cost_usd`, `llm_tokens`). |
+| `stats.json` | Counts per status and outcome, per group; `llm_usage` totals. |
 | `papers/<id>.json` | Full record per paper: each repo with evidence, HLS scan and flags. |
 | `work/<id>/` | Prompt, agent output, PDF pre-pass (`run_area/prepass.json`), transcript (`run_area/.pi/sessions/*.html`). |
 | `run.log` | Log of a `--detach` run. |
@@ -99,20 +99,28 @@ Common flags: `third_party`, `hls_via_tcl` (directives in TCL scripts, no `#prag
 1. **Pre-pass (host):** extract the PDF text, find GitHub links, flag links that only appear in the
    references (cited, not the authors' code), check each link with the GitHub API.
 2. **Agent (Docker, one per paper):** `pi` with `deepseek/deepseek-v4-flash` via OpenRouter reads the
-   paper and the pre-pass, then searches when needed: GitHub repo search, code search, then Exa web
-   search. It reports each repo with quoted evidence and runs the HLS scanner on it.
+   paper and the pre-pass, then searches when needed: GitHub repo search, code search, author accounts
+   by real name (never guessed logins), then Exa web search. It reports each repo with quoted evidence and runs the HLS scanner on it.
 3. **Proxy (host):** every GitHub/Exa call from a container goes through it. It adds the token,
-   enforces rate limits and per-paper budgets (repo search 12, code search 4, web 3, other GitHub 80),
+   enforces rate limits and per-paper budgets (repo/user search 12, code search 4, web 3, other GitHub 80),
    and caches results. A `429` with `budget_exhausted` means the paper used its budget, not a GitHub
    limit.
 4. **Post-process (host):** verify quotes, score confidence, classify the HLS scan, decide handoff,
    write the outputs and `report.md`.
 
+**LLM cost** (`usage` in `papers/<id>.json`): token counts come from pi's session file; the cost is
+what OpenRouter billed, looked up per call by `responseId` on its `/generation` endpoint (`cost_source:
+openrouter`). pi's own estimate is kept as `pi_cost_usd` but is about 2x low (its cached-input price is
+far below the providers' and OpenRouter routes calls to providers with ~5x different prices); it is
+used only for calls whose lookup fails (`cost_source: partial`). Results from before cost tracking are
+backfilled the next time `run_agent.py` writes the outputs for that run dir.
+
 ## Test results (2026-11-23)
 
 Run `exp/paper_filter/runs/31-papers/`: 31 PDFs labeled by hand only as "has a repo" (3) or "no repo"
-(28). All 31 finished (`ok`), with 6 agents in parallel, in about 20 minutes. Exa cost about $0.40;
-LLM cost is not tracked yet.
+(28). All 31 finished (`ok`), with 6 agents in parallel, in about 20 minutes. Cost: LLM $1.48
+(billed by OpenRouter, backfilled 2026-12-05), Exa about $0.35; about $0.059 per paper, so roughly
+$150 for the 2.5k-paper batch. 85% of the 34M tokens are cached input (the agent loop resends context).
 
 | group | papers | handed off | review | already known | repo, no HLS | nothing found |
 |---|---|---|---|---|---|---|
@@ -138,8 +146,6 @@ scan.
 
 ## Known limitations
 
-- LLM token cost is not recorded per paper.
 - Only GitHub repos are handed off (GitLab, Zenodo, personal sites are recorded only).
 - Scanned PDFs without a text layer are flagged `needs_ocr` and searched by title/authors only.
-- The agent sometimes spends GitHub calls guessing usernames (many 404s).
 - Open question (mentor): should third-party repos need more than one HLS kernel to be handed off?

@@ -14,6 +14,18 @@
   "handoff_repos": 8,
   "review_rows": 3,
   "papers_with_problems": 6,
+  "llm_usage": {
+    "input": 4723216,
+    "output": 286074,
+    "cacheRead": 29430272,
+    "cacheWrite": 0,
+    "total_tokens": 34439562,
+    "llm_calls": 912,
+    "pi_cost_usd": 0.8238,
+    "cost_usd": 1.4765,
+    "cost_source": "openrouter",
+    "papers_with_usage": 31
+  },
   "by_group": {
     "with_repo": {
       "papers": 3,

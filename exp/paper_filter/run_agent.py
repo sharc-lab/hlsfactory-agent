@@ -102,6 +102,16 @@ def show_status(run_dir: Path) -> None:
     outcomes = Counter(r.get("outcome") or r["status"] for r in results)
     if outcomes:
         print("outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(outcomes.items())))
+    from hlsfactory_agent.paper_filter.usage import paper_sessions_dir, session_usage, total_usage
+
+    for r in results:  # in memory only; the next run writes the billed cost
+        if "usage" not in r:
+            r["usage"] = session_usage(paper_sessions_dir(run_dir, r["paper_id"]))
+    u = total_usage(results)
+    if u["papers_with_usage"]:
+        src = "OpenRouter billed" if u["cost_source"] == "openrouter" else f"source: {u['cost_source']}"
+        print(f"LLM cost: ${u['cost_usd']:.2f} ({src}) over {u['papers_with_usage']} papers "
+              f"(${u['cost_usd'] / u['papers_with_usage']:.4f}/paper, {u['total_tokens']:,} tokens)")
     log = run_dir / "run.log"
     if log.exists():
         print("\nlast lines of run.log:")
@@ -187,6 +197,7 @@ def run(args: argparse.Namespace) -> None:
     from hlsfactory_agent.paper_filter.registry import Registry, load_seeds
     from hlsfactory_agent.paper_filter.report import build_report
     from hlsfactory_agent.paper_filter.runner import RunConfig, run_one
+    from hlsfactory_agent.paper_filter.usage import fill_missing_usage
 
     args.run_dir.mkdir(parents=True, exist_ok=True)
     github_token = load_token(DIR_ROOT / ".env")
@@ -252,6 +263,7 @@ def run(args: argparse.Namespace) -> None:
 
     # Outputs cover every paper with a result on disk (this run and earlier ones).
     results = [json.loads(f.read_text()) for f in sorted((args.run_dir / "papers").glob("*.json"))]
+    fill_missing_usage(args.run_dir, results, env.get("OPENROUTER_API_KEY"))  # older results
     stats = build_outputs(args.run_dir, results)
     report = build_report(args.run_dir, results, stats)
     print(json.dumps(stats, indent=2))

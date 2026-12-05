@@ -5,6 +5,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
+from hlsfactory_agent.paper_filter.usage import total_usage
+
 
 def _flatten(results: list[dict]):
     for r in results:
@@ -82,7 +84,7 @@ def build_outputs(run_dir: Path, results: list[dict]) -> dict:
     with open(run_dir / "summary.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["paper_id", "group", "title", "status", "outcome", "needs_ocr", "repos",
-                    "handoff_repos", "problems"])  # fmt: skip
+                    "handoff_repos", "problems", "llm_cost_usd", "llm_tokens"])  # fmt: skip
         for r in results:
             repos = r.get("repos", [])
             w.writerow([
@@ -90,6 +92,7 @@ def build_outputs(run_dir: Path, results: list[dict]) -> dict:
                 r.get("needs_ocr", ""), ";".join(x["repo_id"] for x in repos),
                 ";".join(x["repo_id"] for x in repos if x["handoff"]),
                 len(r.get("problems", [])) or r.get("error", "")[:120].replace("\n", " "),
+                *((u["cost_usd"], u["total_tokens"]) if (u := r.get("usage")) else ("", "")),
             ])  # fmt: skip
 
     stats = {
@@ -100,6 +103,7 @@ def build_outputs(run_dir: Path, results: list[dict]) -> dict:
         "handoff_repos": len(ids),
         "review_rows": len(review_rows),
         "papers_with_problems": sum(1 for r in results if r.get("problems")),
+        "llm_usage": total_usage(results),
     }
     groups = sorted({_group(r) for r in results} - {""})
     if groups:  # e.g. with_repo / without_repo test folders
