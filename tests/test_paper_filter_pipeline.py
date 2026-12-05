@@ -3,9 +3,9 @@ import json
 import pymupdf
 
 from hlsfactory_agent.paper_filter.manifest import discover_papers
-from hlsfactory_agent.paper_filter.outputs import build_outputs
-from hlsfactory_agent.paper_filter.postprocess import finalize
-from hlsfactory_agent.paper_filter.runner import RunConfig, run_one
+from hlsfactory_agent.paper_filter.results.outputs import build_outputs
+from hlsfactory_agent.paper_filter.results.postprocess import finalize
+from hlsfactory_agent.paper_filter.agent.runner import RunConfig, run_one
 
 TEXT = ("Our accelerator is described here in detail. The code is available at "
         "https://github.com/acme/widget-hls for reproduction. " * 4)

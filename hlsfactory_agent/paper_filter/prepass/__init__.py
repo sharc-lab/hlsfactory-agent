@@ -1,8 +1,13 @@
+"""Host pre-pass: PDF text, GitHub links in it, and a GitHub existence check per link.
+
+Deterministic and cheap; its output (prepass.json, pages/) is a head start for the agent.
+"""
+
 from pathlib import Path
 
-from hlsfactory_agent.paper_filter.github import check_repo
-from hlsfactory_agent.paper_filter.pdf import PdfDoc, read_pdf
-from hlsfactory_agent.paper_filter.urls import merge_hits, scan_annotations, scan_text
+from hlsfactory_agent.paper_filter.prepass.github import check_repo
+from hlsfactory_agent.paper_filter.prepass.pdf import PdfDoc, read_pdf
+from hlsfactory_agent.paper_filter.prepass.urls import merge_hits, scan_annotations, scan_text
 
 
 def run_prepass(

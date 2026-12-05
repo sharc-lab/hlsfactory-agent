@@ -1,4 +1,4 @@
-from hlsfactory_agent.paper_filter.postprocess import finalize, repo_outcome
+from hlsfactory_agent.paper_filter.results.postprocess import finalize, repo_outcome
 
 PAGES = ["AutoNTT will be released soon at https://github.com/SFU-HiAccel/AutoNTT. I. INTRO",
          "[6] Microsoft SEAL (release 3.2), https://github.com/Microsoft/SEAL, Feb. 2019"]

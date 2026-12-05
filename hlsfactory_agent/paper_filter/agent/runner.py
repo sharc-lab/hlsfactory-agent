@@ -1,5 +1,8 @@
 """Run the repo-discovery agent for one paper (modelled on hlsfactory_agent/core.py).
 
+Builds the paper's work folder (bind-mounted into the container), runs pi in Docker, and
+post-processes the agent's result.json.
+
 Top-level function so joblib can ship it to worker processes. Returns the final per-paper
 record; the orchestrator (single writer) merges it into the registry.
 """
@@ -7,18 +10,20 @@ record; the orchestrator (single writer) merges it into the registry.
 import json
 import os
 import shlex
+import shutil
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
-from hlsfactory_agent.paper_filter.extract import run_prepass
+from hlsfactory_agent.paper_filter.agent.prompt import build_agent_prompt
 from hlsfactory_agent.paper_filter.manifest import PaperMeta
-from hlsfactory_agent.paper_filter.postprocess import finalize
-from hlsfactory_agent.paper_filter.prompt import build_agent_prompt
-from hlsfactory_agent.paper_filter.usage import session_usage
-from hlsfactory_agent.paper_filter.workfolder import prepare_work_folder
+from hlsfactory_agent.paper_filter.prepass import run_prepass
+from hlsfactory_agent.paper_filter.prepass.pdf import PdfDoc
+from hlsfactory_agent.paper_filter.results.postprocess import finalize
+from hlsfactory_agent.paper_filter.results.usage import session_usage
 
 CONTAINER_RUN_AREA = "/workspace/run_area"
+DIR_TOOLS = Path(__file__).resolve().parent / "tools"  # copied into each work folder as tools/
 
 
 @dataclass
@@ -44,6 +49,38 @@ def _failure(meta: PaperMeta, status: str, error: str) -> dict:
         "repos": [],
         "error": error,
     }
+
+
+def prepare_work_folder(
+    dir_run_area: Path,
+    meta: PaperMeta,
+    prepass: dict,
+    doc: PdfDoc,
+    snapshot: dict,
+) -> Path:
+    """Layout (all under dir_run_area, mounted at /workspace/run_area):
+
+    paper.pdf  pages/pNN.txt  prepass.json  known_repos.json  tools/  output/
+    """
+    if dir_run_area.exists():
+        shutil.rmtree(dir_run_area)
+    for sub in ("pages", "output", "tools"):
+        (dir_run_area / sub).mkdir(parents=True)
+
+    shutil.copy(meta.pdf, dir_run_area / "paper.pdf")
+    for i, text in enumerate(doc.pages, start=1):
+        (dir_run_area / "pages" / f"p{i:02d}.txt").write_text(text)
+    (dir_run_area / "prepass.json").write_text(json.dumps(prepass, indent=2))
+    (dir_run_area / "known_repos.json").write_text(
+        json.dumps(sorted(v["display_id"] for v in snapshot.values()), indent=2)
+    )
+
+    for src in DIR_TOOLS.iterdir():  # the *.sh wrappers and hls_scan.py
+        if src.suffix in (".sh", ".py"):
+            dst = dir_run_area / "tools" / src.name
+            shutil.copy(src, dst)
+            dst.chmod(0o755)
+    return dir_run_area
 
 
 def write_pi_settings(run_area: Path, model: str) -> None:

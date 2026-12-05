@@ -21,11 +21,13 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from hlsfactory_agent.paper_filter.prompt import DEFAULT_BUDGETS
 from hlsfactory_agent.paper_filter.registry import Registry
 
 GITHUB_API = "https://api.github.com"
 EXA_API = "https://api.exa.ai"
+EXA_COST_PER_QUERY = 0.007  # USD
+# Per-paper call caps, enforced here and shown to the agent in its prompt.
+DEFAULT_BUDGETS = {"search": 12, "code_search": 4, "web": 3, "core": 80}
 
 
 @dataclass
@@ -72,7 +74,7 @@ class NullProvider:
 
 
 class ExaProvider:
-    """Web search through Exa (https://exa.ai). About $0.007 per query.
+    """Web search through Exa (https://exa.ai). About EXA_COST_PER_QUERY per query.
 
     Returns a compact result list so the agent's context stays small:
     {"results": [{"title", "url", "published", "snippet"}]}.

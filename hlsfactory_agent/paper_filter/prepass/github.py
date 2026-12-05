@@ -1,21 +1,11 @@
+"""GitHub existence check for repo links found in a paper (host side, cached on disk)."""
+
 import json
-import os
 from pathlib import Path
 
 import requests
-from dotenv import dotenv_values
 
 API = "https://api.github.com/repos/{repo_id}"
-
-
-def load_token(env_path: Path = Path(".env")) -> str | None:
-    """GITHUB_TOKEN from the environment or .env; empty/placeholder values count as unset."""
-    token = os.environ.get("GITHUB_TOKEN") or dotenv_values(env_path).get(
-        "GITHUB_TOKEN"
-    )
-    if not token or token.startswith("your_"):
-        return None
-    return token
 
 
 def check_repo(repo_id: str, token: str | None, cache_dir: Path | None = None) -> dict:

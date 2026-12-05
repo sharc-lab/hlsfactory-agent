@@ -9,7 +9,8 @@ pi's `cost` comes from its own price table and is NOT what OpenRouter bills: on 
 run it was ~2x low, mostly because its cached-input price is far below the providers' (and
 OpenRouter routes each call to one of several providers whose prices differ ~5x). So the cost
 we report is the billed `total_cost` per call from OpenRouter's /generation endpoint; pi's
-number is kept as `pi_cost_usd` and used only for calls whose lookup failed.
+number is kept as `pi_cost_usd` and used only for calls whose lookup failed (those papers
+are looked up again by refresh_billed_cost the next time the outputs are written).
 """
 
 import json
@@ -103,18 +104,19 @@ def paper_sessions_dir(run_dir: Path, paper_id: str) -> Path:
     return Path(run_dir) / "work" / paper_id / "run_area" / ".pi" / "sessions"
 
 
-def fill_missing_usage(run_dir: Path, results: list[dict], api_key: str | None = None) -> int:
-    """Backfill `usage` for results recorded without it (or with only pi's estimate, when an
-    api_key is given), from the session files. Writes the updated papers/<id>.json back so
-    the lookup happens once. Returns how many results were updated."""
+def refresh_billed_cost(run_dir: Path, results: list[dict], api_key: str | None) -> int:
+    """Look up the billed cost again for papers whose lookup failed or never ran (cost_source
+    other than "openrouter"), e.g. because OpenRouter's stats lagged at the end of a run.
+    Writes the updated papers/<id>.json back. Returns how many results were updated."""
+    if not api_key:
+        return 0
     n = 0
     for r in results:
         u = r.get("usage")
-        stale = "usage" not in r or (api_key and u and u.get("cost_source") != "openrouter")
-        if not stale:
+        if not u or u.get("cost_source") == "openrouter":
             continue
         new = session_usage(paper_sessions_dir(run_dir, r["paper_id"]), api_key)
-        if new is None and "usage" in r:
+        if new is None:
             continue
         r["usage"] = new
         out = Path(run_dir) / "papers" / f"{r['paper_id']}.json"
@@ -133,11 +135,11 @@ def total_usage(results: list[dict]) -> dict:
         if not u:
             continue
         t["papers_with_usage"] += 1
-        sources.add(u.get("cost_source", "pi_estimate"))
+        sources.add(u["cost_source"])
         for k in (*TOKEN_KEYS, "total_tokens", "llm_calls"):
             t[k] += u.get(k, 0)
         t["cost_usd"] += u.get("cost_usd", 0.0)
-        t["pi_cost_usd"] += u.get("pi_cost_usd", u.get("cost_usd", 0.0))
+        t["pi_cost_usd"] += u.get("pi_cost_usd", 0.0)
     t["cost_usd"] = round(t["cost_usd"], 4)
     t["pi_cost_usd"] = round(t["pi_cost_usd"], 4)
     t["cost_source"] = sources.pop() if len(sources) == 1 else ("mixed" if sources else "none")

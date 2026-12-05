@@ -1,7 +1,6 @@
 """Prompt for the per-paper repo-discovery agent (run with `pi -p`)."""
 
-# Per-paper call caps: shown to the agent here and enforced by the proxy (proxy.py).
-DEFAULT_BUDGETS = {"search": 12, "code_search": 4, "web": 3, "core": 80}
+from hlsfactory_agent.paper_filter.agent.proxy import DEFAULT_BUDGETS
 
 
 def build_agent_prompt(

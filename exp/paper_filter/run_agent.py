@@ -61,6 +61,12 @@ def parse_args() -> argparse.Namespace:
     return ap.parse_args()
 
 
+def env_key(env: dict, name: str) -> str | None:
+    """A key from the environment or .env; empty or placeholder values (your_...) count as unset."""
+    v = os.environ.get(name) or env.get(name)
+    return None if not v or v.startswith("your_") else v
+
+
 # --- --status -------------------------------------------------------------------------
 
 
@@ -102,11 +108,8 @@ def show_status(run_dir: Path) -> None:
     outcomes = Counter(r.get("outcome") or r["status"] for r in results)
     if outcomes:
         print("outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(outcomes.items())))
-    from hlsfactory_agent.paper_filter.usage import paper_sessions_dir, session_usage, total_usage
+    from hlsfactory_agent.paper_filter.results.usage import total_usage
 
-    for r in results:  # in memory only; the next run writes the billed cost
-        if "usage" not in r:
-            r["usage"] = session_usage(paper_sessions_dir(run_dir, r["paper_id"]))
     u = total_usage(results)
     if u["papers_with_usage"]:
         src = "OpenRouter billed" if u["cost_source"] == "openrouter" else f"source: {u['cost_source']}"
@@ -161,7 +164,7 @@ def preflight(args: argparse.Namespace, env: dict) -> None:
         raise SystemExit(f"PDF folder {args.pdfs} does not exist")
     if args.dry_run:
         return
-    if not env.get("OPENROUTER_API_KEY"):
+    if not env_key(env, "OPENROUTER_API_KEY"):
         raise SystemExit("OPENROUTER_API_KEY missing from .env (or use --dry-run)")
     import docker
 
@@ -190,20 +193,19 @@ def run(args: argparse.Namespace) -> None:
 
     from joblib import Parallel, delayed
 
-    from hlsfactory_agent.paper_filter.github import load_token
     from hlsfactory_agent.paper_filter.manifest import discover_papers
-    from hlsfactory_agent.paper_filter.outputs import build_outputs
-    from hlsfactory_agent.paper_filter.proxy import ExaProvider, ProxyConfig, ProxyServer, bridge_address
+    from hlsfactory_agent.paper_filter.results.outputs import build_outputs
+    from hlsfactory_agent.paper_filter.agent.proxy import ExaProvider, ProxyConfig, ProxyServer, bridge_address
     from hlsfactory_agent.paper_filter.registry import Registry, load_seeds
-    from hlsfactory_agent.paper_filter.report import build_report
-    from hlsfactory_agent.paper_filter.runner import RunConfig, run_one
-    from hlsfactory_agent.paper_filter.usage import fill_missing_usage
+    from hlsfactory_agent.paper_filter.results.report import build_report
+    from hlsfactory_agent.paper_filter.agent.runner import RunConfig, run_one
+    from hlsfactory_agent.paper_filter.results.usage import refresh_billed_cost
 
     args.run_dir.mkdir(parents=True, exist_ok=True)
-    github_token = load_token(DIR_ROOT / ".env")
+    github_token = env_key(env, "GITHUB_TOKEN")
     if github_token is None:
         print("warning: no GITHUB_TOKEN; code search needs one and limits are very low without")
-    exa_key = env.get("EXA_KEY")
+    exa_key = env_key(env, "EXA_KEY")
     if not exa_key:
         print("note: no EXA_KEY in .env; web search answers 501 and agents skip it")
 
@@ -230,7 +232,7 @@ def run(args: argparse.Namespace) -> None:
 
     proxy = None
     cfg = RunConfig(
-        model=args.model, api_key=env.get("OPENROUTER_API_KEY"), image=args.image,
+        model=args.model, api_key=env_key(env, "OPENROUTER_API_KEY"), image=args.image,
         github_token=github_token, timeout_s=args.timeout, dry_run=args.dry_run,
     )  # fmt: skip
     if not args.dry_run:
@@ -263,7 +265,7 @@ def run(args: argparse.Namespace) -> None:
 
     # Outputs cover every paper with a result on disk (this run and earlier ones).
     results = [json.loads(f.read_text()) for f in sorted((args.run_dir / "papers").glob("*.json"))]
-    fill_missing_usage(args.run_dir, results, env.get("OPENROUTER_API_KEY"))  # older results
+    refresh_billed_cost(args.run_dir, results, env_key(env, "OPENROUTER_API_KEY"))
     stats = build_outputs(args.run_dir, results)
     report = build_report(args.run_dir, results, stats)
     print(json.dumps(stats, indent=2))

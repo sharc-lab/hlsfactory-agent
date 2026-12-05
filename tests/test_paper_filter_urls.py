@@ -1,4 +1,4 @@
-from hlsfactory_agent.paper_filter.urls import (
+from hlsfactory_agent.paper_filter.prepass.urls import (
     Hit,
     merge_hits,
     parse_github_ref,

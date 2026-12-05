@@ -1,4 +1,4 @@
-from hlsfactory_agent.paper_filter.evidence import clean_evidence, score, verify_quote
+from hlsfactory_agent.paper_filter.results.evidence import clean_evidence, score, verify_quote
 
 PAGES = ["AutoNTT will be released soon at https://github.com/SFU-HiAccel/AutoNTT. I. INTRO",
          "[6] Microsoft SEAL (release 3.2), https://github.com/Microsoft/SEAL, Feb. 2019"]

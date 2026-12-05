@@ -9,18 +9,14 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from hlsfactory_agent.paper_filter.outputs import review_reasons
-
-EXA_COST_PER_QUERY = 0.007  # USD, see proxy.ExaProvider
+from hlsfactory_agent.paper_filter.agent.proxy import EXA_COST_PER_QUERY
+from hlsfactory_agent.paper_filter.results.outputs import group as _group
+from hlsfactory_agent.paper_filter.results.outputs import review_reasons
 
 
 def _cell(text, limit: int = 0) -> str:
     s = str(text if text is not None else "").replace("|", "\\|").replace("\n", " ").strip()
     return s[: limit - 1] + "…" if limit and len(s) > limit else s
-
-
-def _group(r: dict) -> str:
-    return (r.get("meta") or {}).get("group") or ""
 
 
 def _transcript(run_dir: Path, paper_id: str) -> str:

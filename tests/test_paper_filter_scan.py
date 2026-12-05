@@ -1,4 +1,4 @@
-from hlsfactory_agent.paper_filter.scan import scan_dir, scan_paths
+from hlsfactory_agent.paper_filter.agent.tools.hls_scan import scan_dir, scan_paths
 
 
 def write(root, rel, text):
@@ -66,7 +66,7 @@ def test_tree_mode_never_claims_hls_found():
 def test_source_only_clone_skips_data_files(tmp_path):
     import subprocess
 
-    from hlsfactory_agent.paper_filter.scan import clone_source_only, scan_dir, source_bytes
+    from hlsfactory_agent.paper_filter.agent.tools.hls_scan import clone_source_only, scan_dir, source_bytes
 
     src = tmp_path / "origin"
     src.mkdir()
@@ -95,7 +95,7 @@ def test_source_only_clone_skips_data_files(tmp_path):
 
 
 def test_source_only_clone_reports_errors(tmp_path):
-    from hlsfactory_agent.paper_filter.scan import clone_source_only
+    from hlsfactory_agent.paper_filter.agent.tools.hls_scan import clone_source_only
 
     err = clone_source_only(f"file://{tmp_path}/does-not-exist", tmp_path / "c")
     assert err and "git clone failed" in err

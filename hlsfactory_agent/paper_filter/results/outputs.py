@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from hlsfactory_agent.paper_filter.usage import total_usage
+from hlsfactory_agent.paper_filter.results.usage import total_usage
 
 
 def _flatten(results: list[dict]):
@@ -19,7 +19,8 @@ def _dialects(repo: dict) -> str:
     return ";".join(f"{k}={v}" for k, v in by.items() if v)
 
 
-def _group(r: dict) -> str:
+def group(r: dict) -> str:
+    """The PDF subfolder a paper came from (e.g. with_repo), or ''."""
     return (r.get("meta") or {}).get("group") or ""
 
 
@@ -88,7 +89,7 @@ def build_outputs(run_dir: Path, results: list[dict]) -> dict:
         for r in results:
             repos = r.get("repos", [])
             w.writerow([
-                r["paper_id"], _group(r), r.get("title", ""), r["status"], r.get("outcome") or "",
+                r["paper_id"], group(r), r.get("title", ""), r["status"], r.get("outcome") or "",
                 r.get("needs_ocr", ""), ";".join(x["repo_id"] for x in repos),
                 ";".join(x["repo_id"] for x in repos if x["handoff"]),
                 len(r.get("problems", [])) or r.get("error", "")[:120].replace("\n", " "),
@@ -105,14 +106,14 @@ def build_outputs(run_dir: Path, results: list[dict]) -> dict:
         "papers_with_problems": sum(1 for r in results if r.get("problems")),
         "llm_usage": total_usage(results),
     }
-    groups = sorted({_group(r) for r in results} - {""})
+    groups = sorted({group(r) for r in results} - {""})
     if groups:  # e.g. with_repo / without_repo test folders
         stats["by_group"] = {
             g: {
-                "papers": sum(1 for r in results if _group(r) == g),
+                "papers": sum(1 for r in results if group(r) == g),
                 "by_outcome": dict(Counter(
-                    r.get("outcome") or r["status"] for r in results if _group(r) == g)),
-                "with_handoff": sum(1 for r in results if _group(r) == g
+                    r.get("outcome") or r["status"] for r in results if group(r) == g)),
+                "with_handoff": sum(1 for r in results if group(r) == g
                                     and any(x["handoff"] for x in r.get("repos", []))),
             }
             for g in groups

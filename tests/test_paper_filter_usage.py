@@ -1,10 +1,10 @@
 import json
 
-import hlsfactory_agent.paper_filter.usage as usage_mod
+import hlsfactory_agent.paper_filter.results.usage as usage_mod
 
-from hlsfactory_agent.paper_filter.outputs import build_outputs
-from hlsfactory_agent.paper_filter.report import build_report
-from hlsfactory_agent.paper_filter.usage import fill_missing_usage, session_usage, total_usage
+from hlsfactory_agent.paper_filter.results.outputs import build_outputs
+from hlsfactory_agent.paper_filter.results.report import build_report
+from hlsfactory_agent.paper_filter.results.usage import refresh_billed_cost, session_usage, total_usage
 
 
 def _msg(inp, out, cache, cost, rid=None):
@@ -40,17 +40,16 @@ def test_session_usage_none_without_sessions(tmp_path):
     assert session_usage(tmp_path / "empty") is None
 
 
-def test_backfill_totals_and_report(tmp_path):
+def test_totals_and_report(tmp_path):
     run = tmp_path / "run"
-    write_session(run / "work" / "p1" / "run_area" / ".pi" / "sessions", [_msg(1000, 100, 0, 0.5)])
+    sessions = run / "work" / "p1" / "run_area" / ".pi" / "sessions"
+    write_session(sessions, [_msg(1000, 100, 0, 0.5)])
     base = {"status": "ok", "outcome": "not_found", "repos": [], "title": "T"}
     results = [
-        {**base, "paper_id": "p1"},  # old result: no usage key, backfilled from the session
-        {**base, "paper_id": "p2", "usage": {**session_usage(
-            run / "work" / "p1" / "run_area" / ".pi" / "sessions"), "cost_usd": 0.25}},
-        {**base, "paper_id": "p3", "usage": None},  # e.g. dry run / agent never started
+        {**base, "paper_id": "p1", "usage": session_usage(sessions)},
+        {**base, "paper_id": "p2", "usage": {**session_usage(sessions), "cost_usd": 0.25}},
+        {**base, "paper_id": "p3", "usage": None},  # e.g. agent never started
     ]
-    fill_missing_usage(run, results)
     assert results[0]["usage"]["cost_usd"] == 0.5
     t = total_usage(results)
     assert t["papers_with_usage"] == 2 and t["cost_usd"] == 0.75 and t["input"] == 2000
@@ -93,7 +92,7 @@ def test_billed_cost_from_openrouter(tmp_path, monkeypatch):
     assert abs(u["cost_usd"] - 0.0045) < 1e-9
 
 
-def test_backfill_upgrades_pi_estimate_and_writes_back(tmp_path, monkeypatch):
+def test_refresh_upgrades_pi_estimate_and_writes_back(tmp_path, monkeypatch):
     monkeypatch.setattr(usage_mod.requests.Session, "get",
                         lambda self, url, params, headers, timeout: FakeResp(200, 0.05))
     run = tmp_path / "run"
@@ -101,7 +100,7 @@ def test_backfill_upgrades_pi_estimate_and_writes_back(tmp_path, monkeypatch):
     (run / "papers").mkdir(parents=True)
     r = {"paper_id": "p1", "status": "ok", "usage": {"cost_usd": 0.01, "cost_source": "pi_estimate"}}
     (run / "papers" / "p1.json").write_text(json.dumps(r))
-    assert fill_missing_usage(run, [r], api_key="k") == 1
+    assert refresh_billed_cost(run, [r], api_key="k") == 1
     saved = json.loads((run / "papers" / "p1.json").read_text())
     assert saved["usage"]["cost_source"] == "openrouter" and saved["usage"]["cost_usd"] == 0.05
-    assert fill_missing_usage(run, [saved], api_key="k") == 0  # already billed: no new lookups
+    assert refresh_billed_cost(run, [saved], api_key="k") == 0  # already billed: no new lookups

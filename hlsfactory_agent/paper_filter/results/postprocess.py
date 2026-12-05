@@ -7,7 +7,7 @@ the scan, and decides whether it is handed off.
 
 import re
 
-from hlsfactory_agent.paper_filter.evidence import clean_evidence, score
+from hlsfactory_agent.paper_filter.results.evidence import clean_evidence, score
 
 REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$")
 PROVENANCES = {"own_in_paper", "own_found_by_search", "third_party_demo"}

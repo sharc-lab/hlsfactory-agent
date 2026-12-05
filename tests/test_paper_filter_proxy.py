@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from hlsfactory_agent.paper_filter.proxy import (
+from hlsfactory_agent.paper_filter.agent.proxy import (
     ProxyConfig, ProxyServer, SlotLimiter, category_for)
 from hlsfactory_agent.paper_filter.registry import Registry
 
@@ -174,7 +174,7 @@ def test_exa_provider_compacts_results():
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    from hlsfactory_agent.paper_filter.proxy import ExaProvider
+    from hlsfactory_agent.paper_filter.agent.proxy import ExaProvider
 
     seen = {}
 

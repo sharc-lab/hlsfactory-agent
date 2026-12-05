@@ -1,6 +1,6 @@
 # Paper-filter run: `31-papers`
 
-Generated 2026-12-05 17:00. 31 papers; 8 repos handed off; 3 for review.
+Generated 2026-12-05 17:17. 31 papers; 8 repos handed off; 3 for review.
 
 Status: ok 31  
 Outcome: already_known 3, hls_found 7, needs_review 2, not_found 13, repo_no_hls 6

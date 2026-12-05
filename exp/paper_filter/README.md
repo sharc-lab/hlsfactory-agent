@@ -4,9 +4,18 @@ Finds the public GitHub repo behind each HLS paper and checks whether it contain
 producing a list of repos to hand to HLSFactory (`exp/run_base/run.py`). Input: a folder of
 paper PDFs, joined to `hls_source_indexing/hls_papers_merged.xlsx` by title.
 
-Library code: `hlsfactory_agent/paper_filter/`. This folder: the run script, PDFs (`pdfs/`,
-gitignored) and run outputs (`runs/`, committed so results can be checked; see below for what is
-kept local).
+This folder: the run script, PDFs (`pdfs/`, gitignored) and run outputs (`runs/`, committed so
+results can be checked; see below for what is kept local). Library code, one subpackage per stage
+(see "How it works"):
+
+```
+hlsfactory_agent/paper_filter/
+  manifest.py      PDFs -> spreadsheet rows        registry.py, seed_repos.txt   known repos (SQLite)
+  prepass/         PDF text, GitHub links, existence check (run_prepass)
+  agent/           runner.py (container + pi), prompt.py, proxy.py (GitHub/Exa proxy, budgets)
+    tools/         copied into each container: gh_*.sh, web_search.sh, hls_scan.py
+  results/         postprocess.py, evidence.py (confidence), outputs.py, report.py, usage.py (cost)
+```
 
 ## Usage
 

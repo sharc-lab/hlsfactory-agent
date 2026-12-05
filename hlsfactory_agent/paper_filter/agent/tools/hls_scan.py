@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """HLS marker scanner for a GitHub repo. Standard library only.
 
-Runs on the host and, copied to tools/hls_scan.py, inside the agent container:
+Copied into each agent's work folder as tools/hls_scan.py and run inside the container (the
+tests import it on the host):
 
     hls_scan.py owner/name [--cap-mb 300] [--dir PATH]
 
@@ -289,11 +290,7 @@ def scan_repo(repo_id: str, cap_kb: int = DEFAULT_CAP_KB) -> dict:
 
     tmp = tempfile.mkdtemp(prefix="hlsscan_")
     try:
-        p = subprocess.run(
-            ["git", "clone", "--depth", "1", "--quiet", url, tmp + "/repo"],
-            capture_output=True, text=True, timeout=600,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        )  # fmt: skip
+        p = _git(["clone", "--depth", "1", "--quiet", url, tmp + "/repo"])
         if p.returncode != 0:
             return {
                 "classification": "error",
